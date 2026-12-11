@@ -3,10 +3,10 @@
 #include <Windows.h>
 #include <string_view>
 
-namespace voidcord::log {
+namespace voidcord::Log {
 
-void init(HMODULE self_module);
-void write(std::string_view message);
-void writef(const char* fmt, ...);
+void Init(HMODULE selfModule);
+void Write(std::string_view message);
+void Writef(const char* fmt, ...);
 
-} // namespace voidcord::log
+} // namespace voidcord::Log

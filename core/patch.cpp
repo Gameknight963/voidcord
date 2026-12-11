@@ -3,15 +3,15 @@
 #include <Windows.h>
 #include <cstring>
 
-namespace voidcord::patch {
+namespace voidcord::Patch {
 
-bool write_code(void* address, std::span<const std::uint8_t> bytes) {
+bool WriteCode(void* address, std::span<const std::uint8_t> bytes) {
     if (!address || bytes.empty()) {
         return false;
     }
 
-    DWORD old_protect = 0;
-    if (!VirtualProtect(address, bytes.size(), PAGE_EXECUTE_READWRITE, &old_protect)) {
+    DWORD oldProtect = 0;
+    if (!VirtualProtect(address, bytes.size(), PAGE_EXECUTE_READWRITE, &oldProtect)) {
         return false;
     }
 
@@ -19,8 +19,8 @@ bool write_code(void* address, std::span<const std::uint8_t> bytes) {
     FlushInstructionCache(GetCurrentProcess(), address, bytes.size());
 
     DWORD ignored = 0;
-    VirtualProtect(address, bytes.size(), old_protect, &ignored);
+    VirtualProtect(address, bytes.size(), oldProtect, &ignored);
     return true;
 }
 
-} // namespace voidcord::patch
+} // namespace voidcord::Patch

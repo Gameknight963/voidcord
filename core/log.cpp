@@ -7,7 +7,7 @@
 #include <mutex>
 #include <string>
 
-namespace voidcord::log {
+namespace voidcord::Log {
 
 namespace {
 
@@ -16,21 +16,21 @@ std::ofstream g_file;
 
 } // namespace
 
-void init(HMODULE self_module) {
-    std::lock_guard lock(g_mutex);
-    wchar_t path_buf[MAX_PATH]{};
-    const DWORD len = GetModuleFileNameW(self_module, path_buf, MAX_PATH);
+void Init(HMODULE selfModule) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    wchar_t pathBuf[MAX_PATH]{};
+    const DWORD len = GetModuleFileNameW(selfModule, pathBuf, MAX_PATH);
     if (len == 0 || len >= MAX_PATH) {
         return;
     }
 
-    std::filesystem::path log_path(path_buf);
-    log_path.replace_filename(L"voidcord.log");
-    g_file.open(log_path, std::ios::out | std::ios::trunc);
+    std::filesystem::path logPath(pathBuf);
+    logPath.replace_filename(L"voidcord.log");
+    g_file.open(logPath, std::ios::out | std::ios::trunc);
 }
 
-void write(std::string_view message) {
-    std::lock_guard lock(g_mutex);
+void Write(std::string_view message) {
+    std::lock_guard<std::mutex> lock(g_mutex);
     std::string line("[voidcord] ");
     line.append(message);
     line.push_back('\n');
@@ -42,7 +42,7 @@ void write(std::string_view message) {
     }
 }
 
-void writef(const char* fmt, ...) {
+void Writef(const char* fmt, ...) {
     char buf[1024]{};
     va_list args;
     va_start(args, fmt);
@@ -53,8 +53,8 @@ void writef(const char* fmt, ...) {
         const std::size_t len = static_cast<std::size_t>(n) < sizeof(buf)
             ? static_cast<std::size_t>(n)
             : sizeof(buf) - 1;
-        write(std::string_view(buf, len));
+        Write(std::string_view(buf, len));
     }
 }
 
-} // namespace voidcord::log
+} // namespace voidcord::Log

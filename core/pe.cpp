@@ -4,9 +4,9 @@
 #include <algorithm>
 #include <cstring>
 
-namespace voidcord::pe {
+namespace voidcord::Pe {
 
-std::optional<Image> Image::from_current_exe() {
+std::optional<Image> Image::FromCurrentExe() {
     const HMODULE mod = GetModuleHandleW(nullptr);
     if (!mod) {
         return std::nullopt;
@@ -28,20 +28,20 @@ std::optional<Image> Image::from_current_exe() {
     img.base_ = base;
 
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
-    const WORD num_sections = nt->FileHeader.NumberOfSections;
-    img.sections_.reserve(num_sections);
-    for (WORD i = 0; i < num_sections; ++i) {
+    const WORD numSections = nt->FileHeader.NumberOfSections;
+    img.sections_.reserve(numSections);
+    for (WORD i = 0; i < numSections; ++i) {
         const IMAGE_SECTION_HEADER& s = sec[i];
         const std::uint32_t size = s.Misc.VirtualSize;
         if (size == 0 || (s.Characteristics & IMAGE_SCN_MEM_READ) == 0) {
             continue;
         }
         img.sections_.push_back(Section{
-            .rva = s.VirtualAddress,
-            .size = size,
-            .data = reinterpret_cast<const std::uint8_t*>(base + s.VirtualAddress),
-            .executable = (s.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0,
-            .writable = (s.Characteristics & IMAGE_SCN_MEM_WRITE) != 0,
+            .Rva = s.VirtualAddress,
+            .Size = size,
+            .Data = reinterpret_cast<const std::uint8_t*>(base + s.VirtualAddress),
+            .Executable = (s.Characteristics & IMAGE_SCN_MEM_EXECUTE) != 0,
+            .Writable = (s.Characteristics & IMAGE_SCN_MEM_WRITE) != 0,
         });
     }
 
@@ -58,49 +58,49 @@ std::optional<Image> Image::from_current_exe() {
             }
             if (e.EndAddress > e.BeginAddress) {
                 img.functions_.push_back(FunctionRange{
-                    .begin_rva = e.BeginAddress,
-                    .end_rva = e.EndAddress,
+                    .BeginRva = e.BeginAddress,
+                    .EndRva = e.EndAddress,
                 });
             }
         }
         std::sort(img.functions_.begin(), img.functions_.end(),
             [](const FunctionRange& a, const FunctionRange& b) {
-                return a.begin_rva < b.begin_rva;
+                return a.BeginRva < b.BeginRva;
             });
     }
 
     return img;
 }
 
-std::optional<FunctionRange> Image::find_function(std::uint32_t rva) const noexcept {
+std::optional<FunctionRange> Image::FindFunction(std::uint32_t rva) const noexcept {
     std::vector<FunctionRange>::const_iterator it = std::upper_bound(
         functions_.begin(), functions_.end(), rva,
         [](std::uint32_t addr, const FunctionRange& fn) {
-            return addr < fn.begin_rva;
+            return addr < fn.BeginRva;
         });
     if (it == functions_.begin()) {
         return std::nullopt;
     }
     --it;
-    if (rva < it->end_rva) {
+    if (rva < it->EndRva) {
         return *it;
     }
     return std::nullopt;
 }
 
-std::optional<FunctionRange> Image::find_function_exact(std::uint32_t begin_rva) const noexcept {
+std::optional<FunctionRange> Image::FindFunctionExact(std::uint32_t beginRva) const noexcept {
     std::vector<FunctionRange>::const_iterator it = std::lower_bound(
-        functions_.begin(), functions_.end(), begin_rva,
+        functions_.begin(), functions_.end(), beginRva,
         [](const FunctionRange& fn, std::uint32_t addr) {
-            return fn.begin_rva < addr;
+            return fn.BeginRva < addr;
         });
-    if (it != functions_.end() && it->begin_rva == begin_rva) {
+    if (it != functions_.end() && it->BeginRva == beginRva) {
         return *it;
     }
     return std::nullopt;
 }
 
-std::vector<std::uint32_t> Image::find_data(std::string_view needle) const {
+std::vector<std::uint32_t> Image::FindData(std::string_view needle) const {
     std::vector<std::uint32_t> hits;
     if (needle.empty()) {
         return hits;
@@ -108,11 +108,11 @@ std::vector<std::uint32_t> Image::find_data(std::string_view needle) const {
 
     const std::uint8_t first = static_cast<std::uint8_t>(needle[0]);
     for (const Section& sec : sections_) {
-        if (sec.executable || sec.size < needle.size()) {
+        if (sec.Executable || sec.Size < needle.size()) {
             continue;
         }
-        const std::uint8_t* cur = sec.data;
-        const std::uint8_t* end = sec.data + sec.size - needle.size() + 1;
+        const std::uint8_t* cur = sec.Data;
+        const std::uint8_t* end = sec.Data + sec.Size - needle.size() + 1;
         while (cur < end) {
             const void* found = std::memchr(cur, first, static_cast<std::size_t>(end - cur));
             if (!found) {
@@ -120,7 +120,7 @@ std::vector<std::uint32_t> Image::find_data(std::string_view needle) const {
             }
             const std::uint8_t* pos = static_cast<const std::uint8_t*>(found);
             if (std::memcmp(pos, needle.data(), needle.size()) == 0) {
-                hits.push_back(sec.rva + static_cast<std::uint32_t>(pos - sec.data));
+                hits.push_back(sec.Rva + static_cast<std::uint32_t>(pos - sec.Data));
             }
             cur = pos + 1;
         }
@@ -128,4 +128,4 @@ std::vector<std::uint32_t> Image::find_data(std::string_view needle) const {
     return hits;
 }
 
-} // namespace voidcord::pe
+} // namespace voidcord::Pe

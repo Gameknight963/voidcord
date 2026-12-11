@@ -8,22 +8,22 @@ namespace {
 
 HMODULE g_self = nullptr;
 
-VOID CALLBACK apc_init(ULONG_PTR /*param*/) {
-    voidcord::log::init(g_self);
-    voidcord::log::write("apc_init: running before host entry point");
+VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
+    voidcord::Log::Init(g_self);
+    voidcord::Log::Write("ApcInit: running before host entry point");
 
-    const std::optional<voidcord::pe::Image> image = voidcord::pe::Image::from_current_exe();
+    const std::optional<voidcord::Pe::Image> image = voidcord::Pe::Image::FromCurrentExe();
     if (!image) {
-        voidcord::log::write("apc_init: failed to parse host PE image");
+        voidcord::Log::Write("ApcInit: failed to parse host PE image");
         return;
     }
 
-    voidcord::log::writef("apc_init: host base=0x%llX, sections=%zu, pdata_funcs=%zu",
-        static_cast<unsigned long long>(image->base()),
-        image->sections().size(),
-        image->functions().size());
+    voidcord::Log::Writef("ApcInit: host base=0x%llX, sections=%zu, pdata_funcs=%zu",
+        static_cast<unsigned long long>(image->Base()),
+        image->Sections().size(),
+        image->Functions().size());
 
-    voidcord::gate::open(*image);
+    voidcord::Gate::Open(*image);
 }
 
 } // namespace
@@ -32,7 +32,7 @@ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID /*reserved*/) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_self = instance;
         DisableThreadLibraryCalls(instance);
-        QueueUserAPC(apc_init, GetCurrentThread(), 0);
+        QueueUserAPC(ApcInit, GetCurrentThread(), 0);
     }
     return TRUE;
 }

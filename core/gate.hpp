@@ -2,8 +2,8 @@
 
 #include "pe.hpp"
 
-namespace voidcord::gate {
+namespace voidcord::Gate {
 
-bool open(const pe::Image& image);
+bool Open(const Pe::Image& image);
 
-} // namespace voidcord::gate
+} // namespace voidcord::Gate

@@ -7,40 +7,40 @@
 #include <string_view>
 #include <vector>
 
-namespace voidcord::pe {
+namespace voidcord::Pe {
 
 struct Section {
-    std::uint32_t rva = 0;
-    std::uint32_t size = 0;
-    const std::uint8_t* data = nullptr;
-    bool executable = false;
-    bool writable = false;
+    std::uint32_t Rva = 0;
+    std::uint32_t Size = 0;
+    const std::uint8_t* Data = nullptr;
+    bool Executable = false;
+    bool Writable = false;
 };
 
 struct FunctionRange {
-    std::uint32_t begin_rva = 0;
-    std::uint32_t end_rva = 0;
+    std::uint32_t BeginRva = 0;
+    std::uint32_t EndRva = 0;
 
-    [[nodiscard]] std::uint32_t size() const noexcept {
-        return end_rva - begin_rva;
+    [[nodiscard]] std::uint32_t Size() const noexcept {
+        return EndRva - BeginRva;
     }
 };
 
 class Image {
 public:
-    static std::optional<Image> from_current_exe();
+    static std::optional<Image> FromCurrentExe();
 
-    [[nodiscard]] std::uintptr_t base() const noexcept { return base_; }
-    [[nodiscard]] const std::vector<Section>& sections() const noexcept { return sections_; }
-    [[nodiscard]] const std::vector<FunctionRange>& functions() const noexcept { return functions_; }
+    [[nodiscard]] std::uintptr_t Base() const noexcept { return base_; }
+    [[nodiscard]] const std::vector<Section>& Sections() const noexcept { return sections_; }
+    [[nodiscard]] const std::vector<FunctionRange>& Functions() const noexcept { return functions_; }
 
-    [[nodiscard]] std::uint8_t* ptr(std::uint32_t rva) const noexcept {
+    [[nodiscard]] std::uint8_t* Ptr(std::uint32_t rva) const noexcept {
         return reinterpret_cast<std::uint8_t*>(base_ + rva);
     }
 
-    [[nodiscard]] std::optional<FunctionRange> find_function(std::uint32_t rva) const noexcept;
-    [[nodiscard]] std::optional<FunctionRange> find_function_exact(std::uint32_t begin_rva) const noexcept;
-    [[nodiscard]] std::vector<std::uint32_t> find_data(std::string_view needle) const;
+    [[nodiscard]] std::optional<FunctionRange> FindFunction(std::uint32_t rva) const noexcept;
+    [[nodiscard]] std::optional<FunctionRange> FindFunctionExact(std::uint32_t beginRva) const noexcept;
+    [[nodiscard]] std::vector<std::uint32_t> FindData(std::string_view needle) const;
 
 private:
     std::uintptr_t base_ = 0;
@@ -48,4 +48,4 @@ private:
     std::vector<FunctionRange> functions_;
 };
 
-} // namespace voidcord::pe
+} // namespace voidcord::Pe

@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <span>
 
-namespace voidcord::patch {
+namespace voidcord::Patch {
 
-bool write_code(void* address, std::span<const std::uint8_t> bytes);
+bool WriteCode(void* address, std::span<const std::uint8_t> bytes);
 
-} // namespace voidcord::patch
+} // namespace voidcord::Patch
