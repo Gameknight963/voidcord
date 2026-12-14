@@ -215,6 +215,106 @@ public:
         return std::filesystem::path(buf, buf + len);
     }
 
+    bool DefineBool(
+        const char* pluginName,
+        const char* key,
+        const char* label,
+        const char* description,
+        bool defaultVal) const noexcept {
+        VoidcordSettingDef def{};
+        def.StructSize = sizeof(VoidcordSettingDef);
+        def.Type = VOIDCORD_SETTING_BOOL;
+        def.Key = key;
+        def.Label = label;
+        def.Description = description;
+        def.DefaultValue = defaultVal ? "1" : "0";
+        return raw_->DefineSetting(pluginName, &def);
+    }
+
+    bool DefineInt(
+        const char* pluginName,
+        const char* key,
+        const char* label,
+        const char* description,
+        std::int64_t defaultVal,
+        std::int64_t minVal = 0,
+        std::int64_t maxVal = 0) const {
+        const std::string defStr = std::to_string(defaultVal);
+        VoidcordSettingDef def{};
+        def.StructSize = sizeof(VoidcordSettingDef);
+        def.Type = VOIDCORD_SETTING_INT;
+        def.Key = key;
+        def.Label = label;
+        def.Description = description;
+        def.DefaultValue = defStr.c_str();
+        def.IntMin = minVal;
+        def.IntMax = maxVal;
+        return raw_->DefineSetting(pluginName, &def);
+    }
+
+    bool DefineString(
+        const char* pluginName,
+        const char* key,
+        const char* label,
+        const char* description,
+        const char* defaultVal) const noexcept {
+        VoidcordSettingDef def{};
+        def.StructSize = sizeof(VoidcordSettingDef);
+        def.Type = VOIDCORD_SETTING_STRING;
+        def.Key = key;
+        def.Label = label;
+        def.Description = description;
+        def.DefaultValue = defaultVal;
+        return raw_->DefineSetting(pluginName, &def);
+    }
+
+    bool DefineChoice(
+        const char* pluginName,
+        const char* key,
+        const char* label,
+        const char* description,
+        const char* defaultVal,
+        std::span<const char* const> choices) const noexcept {
+        VoidcordSettingDef def{};
+        def.StructSize = sizeof(VoidcordSettingDef);
+        def.Type = VOIDCORD_SETTING_CHOICE;
+        def.Key = key;
+        def.Label = label;
+        def.Description = description;
+        def.DefaultValue = defaultVal;
+        def.Choices = choices.data();
+        def.ChoiceCount = choices.size();
+        return raw_->DefineSetting(pluginName, &def);
+    }
+
+    [[nodiscard]] bool GetSettingBool(const char* pluginName, const char* key, bool defaultVal) const noexcept {
+        return raw_->GetSettingBool(pluginName, key, defaultVal);
+    }
+
+    [[nodiscard]] std::int64_t GetSettingInt(
+        const char* pluginName,
+        const char* key,
+        std::int64_t defaultVal) const noexcept {
+        return raw_->GetSettingInt(pluginName, key, defaultVal);
+    }
+
+    [[nodiscard]] std::string GetSettingString(
+        const char* pluginName,
+        const char* key,
+        std::string_view defaultVal = {}) const {
+        const std::size_t needed = raw_->GetSettingString(pluginName, key, nullptr, 0);
+        if (needed == 0) {
+            return std::string(defaultVal);
+        }
+        std::string result(needed, '\0');
+        raw_->GetSettingString(pluginName, key, result.data(), needed + 1);
+        return result;
+    }
+
+    bool SetSetting(const char* pluginName, const char* key, const char* value) const noexcept {
+        return raw_->SetSetting(pluginName, key, value);
+    }
+
 private:
     const VoidcordHostApi* raw_ = nullptr;
 };

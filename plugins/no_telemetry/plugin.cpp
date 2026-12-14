@@ -4,9 +4,19 @@
 
 namespace {
 
+const VoidcordHostApi* g_rawApi = nullptr;
+
 VoidcordHttpVerdict OnHttpRequest(const voidcord::Sdk::HttpRequestView& req) {
-    if (req.Url.find("/science") != std::string_view::npos ||
-        req.Url.find("/metrics/v2") != std::string_view::npos) {
+    if (g_rawApi == nullptr) {
+        return VOIDCORD_HTTP_KEEP;
+    }
+    const voidcord::Sdk::HostApi api(g_rawApi);
+    if (req.Url.find("/science") != std::string_view::npos &&
+        api.GetSettingBool("no_telemetry", "block_science", true)) {
+        return VOIDCORD_HTTP_DROP;
+    }
+    if (req.Url.find("/metrics/v2") != std::string_view::npos &&
+        api.GetSettingBool("no_telemetry", "block_metrics", true)) {
         return VOIDCORD_HTTP_DROP;
     }
     return VOIDCORD_HTTP_KEEP;
@@ -23,9 +33,13 @@ extern "C" VOIDCORD_PLUGIN_EXPORT void voidcord_plugin_info(VoidcordPluginInfo* 
 
 extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostApi* rawApi) {
     const voidcord::Sdk::HostApi api(rawApi);
-    if (!api.IsCompatible(2)) {
+    if (!api.IsCompatible(5)) {
         return false;
     }
+    g_rawApi = rawApi;
+
+    api.DefineBool("no_telemetry", "block_science", "Block /science", "Drops Discord analytics telemetry requests", true);
+    api.DefineBool("no_telemetry", "block_metrics", "Block /metrics/v2", "Drops Discord client metrics requests", true);
 
     if (!api.RegisterHttpInterceptor(&OnHttpRequest)) {
         api.Log("no-telemetry: failed to register HTTP interceptor");

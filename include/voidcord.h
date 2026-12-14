@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define VOIDCORD_API_MAJOR 1u
-#define VOIDCORD_API_MINOR 4u
+#define VOIDCORD_API_MINOR 5u
 
 #if defined(_WIN32)
 #define VOIDCORD_PLUGIN_EXPORT __declspec(dllexport)
@@ -142,12 +142,37 @@ typedef struct VoidcordGatewayEvent {
 
 typedef VoidcordGatewayVerdict (*VoidcordGatewayInterceptorFn)(const VoidcordGatewayEvent* event, void* userData);
 
+typedef enum VoidcordSettingType {
+    VOIDCORD_SETTING_BOOL   = 1,
+    VOIDCORD_SETTING_INT    = 2,
+    VOIDCORD_SETTING_STRING = 3,
+    VOIDCORD_SETTING_CHOICE = 4
+} VoidcordSettingType;
+
+typedef struct VoidcordSettingDef {
+    uint32_t StructSize;
+    VoidcordSettingType Type;
+    const char* Key;
+    const char* Label;
+    const char* Description;
+    const char* DefaultValue;
+    int64_t IntMin;
+    int64_t IntMax;
+    const char* const* Choices;
+    size_t ChoiceCount;
+} VoidcordSettingDef;
+
 typedef bool (*VoidcordResolveRvaFn)(const char* key, uint32_t version, VoidcordLocateRvaFn locate, void* userData, uint32_t* outRva);
 typedef bool (*VoidcordWriteCodeFn)(uint32_t rva, const uint8_t* bytes, size_t len);
 typedef size_t (*VoidcordGetPluginDataDirFn)(const char* pluginName, wchar_t* outBuf, size_t outBufChars);
 typedef bool (*VoidcordHookFunctionFn)(uint32_t rva, void* detour, void** outOriginal);
 typedef bool (*VoidcordRegisterHttpInterceptorFn)(VoidcordHttpInterceptorFn callback, void* userData);
 typedef bool (*VoidcordRegisterGatewayInterceptorFn)(const char* eventName, VoidcordGatewayInterceptorFn callback, void* userData);
+typedef bool (*VoidcordDefineSettingFn)(const char* pluginName, const VoidcordSettingDef* def);
+typedef bool (*VoidcordGetSettingBoolFn)(const char* pluginName, const char* key, bool defaultVal);
+typedef int64_t (*VoidcordGetSettingIntFn)(const char* pluginName, const char* key, int64_t defaultVal);
+typedef size_t (*VoidcordGetSettingStringFn)(const char* pluginName, const char* key, char* outBuf, size_t outBufSize);
+typedef bool (*VoidcordSetSettingFn)(const char* pluginName, const char* key, const char* value);
 
 struct VoidcordHostApi {
     uint32_t StructSize;
@@ -176,6 +201,12 @@ struct VoidcordHostApi {
     VoidcordHookFunctionFn HookFunction;
     VoidcordRegisterHttpInterceptorFn RegisterHttpInterceptor;
     VoidcordRegisterGatewayInterceptorFn RegisterGatewayInterceptor;
+
+    VoidcordDefineSettingFn DefineSetting;
+    VoidcordGetSettingBoolFn GetSettingBool;
+    VoidcordGetSettingIntFn GetSettingInt;
+    VoidcordGetSettingStringFn GetSettingString;
+    VoidcordSetSettingFn SetSetting;
 };
 
 #ifdef __cplusplus

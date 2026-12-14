@@ -7,6 +7,7 @@
 #include "http.hpp"
 #include "log.hpp"
 #include "patch.hpp"
+#include "settings.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -273,6 +274,29 @@ bool ApiRegisterGatewayInterceptor(
     return Gateway::RegisterInterceptor(g_currentPluginId, eventName, callback, userData);
 }
 
+bool ApiDefineSetting(const char* pluginName, const VoidcordSettingDef* def) {
+    if (def == nullptr) {
+        return false;
+    }
+    return Settings::Define(pluginName, *def);
+}
+
+bool ApiGetSettingBool(const char* pluginName, const char* key, bool defaultVal) {
+    return Settings::GetBool(pluginName, key, defaultVal);
+}
+
+int64_t ApiGetSettingInt(const char* pluginName, const char* key, int64_t defaultVal) {
+    return Settings::GetInt(pluginName, key, defaultVal);
+}
+
+size_t ApiGetSettingString(const char* pluginName, const char* key, char* outBuf, size_t outBufSize) {
+    return Settings::GetString(pluginName, key, outBuf, outBufSize);
+}
+
+bool ApiSetSetting(const char* pluginName, const char* key, const char* value) {
+    return Settings::Set(pluginName, key, value);
+}
+
 VoidcordHostApi MakeHostApi() {
     VoidcordHostApi api{};
     api.StructSize = sizeof(VoidcordHostApi);
@@ -297,6 +321,11 @@ VoidcordHostApi MakeHostApi() {
     api.HookFunction = &ApiHookFunction;
     api.RegisterHttpInterceptor = &ApiRegisterHttpInterceptor;
     api.RegisterGatewayInterceptor = &ApiRegisterGatewayInterceptor;
+    api.DefineSetting = &ApiDefineSetting;
+    api.GetSettingBool = &ApiGetSettingBool;
+    api.GetSettingInt = &ApiGetSettingInt;
+    api.GetSettingString = &ApiGetSettingString;
+    api.SetSetting = &ApiSetSetting;
     return api;
 }
 
@@ -593,6 +622,7 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
     g_image = &image;
     g_cache = &cache;
     g_rootDir = fs::path(pathBuf).parent_path();
+    Settings::Init(g_rootDir);
 
     const fs::path pluginsDir = g_rootDir / L"plugins";
     std::error_code ec;
@@ -643,6 +673,7 @@ void StartWatcher() {
     }
     std::thread watcher(&WatcherThreadProc);
     watcher.detach();
+    Settings::StartWatcher();
 }
 
 } // namespace voidcord::Plugins
