@@ -1,0 +1,130 @@
+#pragma once
+
+#include "voidcord.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace voidcord::Sdk {
+
+class HostApi {
+public:
+    explicit HostApi(const VoidcordHostApi* raw) noexcept : raw_(raw) {}
+
+    [[nodiscard]] bool IsCompatible(std::uint32_t minMinor = 0) const noexcept {
+        return raw_ != nullptr &&
+               raw_->ApiMajor == VOIDCORD_API_MAJOR &&
+               raw_->ApiMinor >= minMinor &&
+               raw_->StructSize >= sizeof(VoidcordHostApi);
+    }
+
+    void Log(const char* message) const {
+        raw_->LogWrite(message);
+    }
+
+    void Log(const std::string& message) const {
+        raw_->LogWrite(message.c_str());
+    }
+
+    [[nodiscard]] std::uintptr_t HostBase() const noexcept {
+        return raw_->GetHostBase();
+    }
+
+    [[nodiscard]] std::uint8_t* Ptr(std::uint32_t rva) const noexcept {
+        return reinterpret_cast<std::uint8_t*>(raw_->GetHostBase() + rva);
+    }
+
+    [[nodiscard]] std::string_view BuildFingerprint() const noexcept {
+        return raw_->GetBuildFingerprint();
+    }
+
+    [[nodiscard]] bool IsExecutableRva(std::uint32_t rva) const noexcept {
+        return raw_->IsExecutableRva(rva);
+    }
+
+    [[nodiscard]] std::vector<VoidcordSection> Sections() const {
+        const std::size_t count = raw_->GetSectionCount();
+        std::vector<VoidcordSection> result;
+        result.reserve(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            VoidcordSection sec{};
+            if (raw_->GetSection(i, &sec)) {
+                result.push_back(sec);
+            }
+        }
+        return result;
+    }
+
+    [[nodiscard]] std::optional<VoidcordFunctionRange> FindFunction(std::uint32_t rva) const noexcept {
+        VoidcordFunctionRange range{};
+        if (raw_->FindFunction(rva, &range)) {
+            return range;
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<VoidcordFunctionRange> FindFunctionExact(std::uint32_t beginRva) const noexcept {
+        VoidcordFunctionRange range{};
+        if (raw_->FindFunctionExact(beginRva, &range)) {
+            return range;
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] std::optional<VoidcordDecodedInsn> DecodeOne(
+        std::uint32_t rva,
+        std::uint32_t maxBytes) const noexcept {
+        VoidcordDecodedInsn insn{};
+        if (raw_->DecodeOne(rva, maxBytes, &insn)) {
+            return insn;
+        }
+        return std::nullopt;
+    }
+
+    template <typename LocateFn>
+    [[nodiscard]] std::optional<std::uint32_t> ResolveRva(
+        const char* key,
+        std::uint32_t version,
+        LocateFn&& locate) const {
+        struct Trampoline {
+            static bool Call(void* userData, uint32_t* outRva) {
+                LocateFn* fn = static_cast<LocateFn*>(userData);
+                const std::optional<std::uint32_t> found = (*fn)();
+                if (!found.has_value()) {
+                    return false;
+                }
+                *outRva = *found;
+                return true;
+            }
+        };
+
+        std::uint32_t rva = 0;
+        if (raw_->ResolveRva(key, version, &Trampoline::Call, &locate, &rva)) {
+            return rva;
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] bool WriteCode(std::uint32_t rva, std::span<const std::uint8_t> bytes) const noexcept {
+        return raw_->WriteCode(rva, bytes.data(), bytes.size());
+    }
+
+    [[nodiscard]] std::filesystem::path GetPluginDataDir(const char* pluginName) const {
+        wchar_t buf[512]{};
+        const std::size_t len = raw_->GetPluginDataDir(pluginName, buf, 512);
+        if (len == 0 || len >= 512) {
+            return {};
+        }
+        return std::filesystem::path(buf, buf + len);
+    }
+
+private:
+    const VoidcordHostApi* raw_ = nullptr;
+};
+
+} // namespace voidcord::Sdk

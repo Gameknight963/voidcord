@@ -28,21 +28,21 @@
     <ClCompile Include="cache.cpp" />
     <ClCompile Include="disasm.cpp" />
     <ClCompile Include="dllmain.cpp" />
-    <ClCompile Include="expiry.cpp" />
     <ClCompile Include="gate.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="patch.cpp" />
     <ClCompile Include="pe.cpp" />
+    <ClCompile Include="plugins.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\third_party\zydis\Zydis.h" />
     <ClInclude Include="cache.hpp" />
     <ClInclude Include="disasm.hpp" />
-    <ClInclude Include="expiry.hpp" />
     <ClInclude Include="gate.hpp" />
     <ClInclude Include="log.hpp" />
     <ClInclude Include="patch.hpp" />
     <ClInclude Include="pe.hpp" />
+    <ClInclude Include="plugins.hpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

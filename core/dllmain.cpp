@@ -1,10 +1,10 @@
 #include <Windows.h>
 
 #include "cache.hpp"
-#include "expiry.hpp"
 #include "gate.hpp"
 #include "log.hpp"
 #include "pe.hpp"
+#include "plugins.hpp"
 
 namespace {
 
@@ -31,7 +31,7 @@ VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
 
     voidcord::Gate::Open(*image, cache);
     voidcord::Gate::CloseEnforced(*image, cache);
-    voidcord::Expiry::Disable(*image, cache);
+    voidcord::Plugins::LoadAll(g_self, *image, cache);
 
     cache.Save();
 }

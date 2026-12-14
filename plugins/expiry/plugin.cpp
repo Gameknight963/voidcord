@@ -1,21 +1,15 @@
-#include "expiry.hpp"
-
-#include "disasm.hpp"
-#include "log.hpp"
-#include "patch.hpp"
+#include "../../include/voidcord.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <optional>
 #include <vector>
 
-namespace voidcord::Expiry {
-
 namespace {
 
-// 14 days in ms (0x48190800) and 7 days in ms (0x240C8400)
 constexpr std::uint32_t ExpiryMs = 14u * 86'400'000u;
 constexpr std::uint32_t NagMs = 7u * 86'400'000u;
 
@@ -46,10 +40,11 @@ bool ContainsU32(const std::uint8_t* data, std::uint32_t len, std::uint32_t valu
     return false;
 }
 
-std::optional<std::uint32_t> LocateBuildExpiry(const Pe::Image& image) {
+std::optional<std::uint32_t> LocateBuildExpiry(const voidcord::Sdk::HostApi& api) {
     std::vector<std::uint32_t> candidates;
 
-    for (const Pe::Section& sec : image.Sections()) {
+    const std::vector<VoidcordSection> sections = api.Sections();
+    for (const VoidcordSection& sec : sections) {
         if (!sec.Executable || sec.Size < 16) {
             continue;
         }
@@ -66,7 +61,6 @@ std::optional<std::uint32_t> LocateBuildExpiry(const Pe::Image& image) {
                 continue;
             }
 
-            // Search backward within EntryLookback for `xor eax, eax` followed by `cmp byte ptr [rdx + 0x11], 0`.
             const std::uint32_t backStart = i > EntryLookback ? i - EntryLookback : 0;
             for (std::uint32_t j = i; j >= backStart + 6; --j) {
                 const std::uint32_t pos = j - 6;
@@ -74,13 +68,17 @@ std::optional<std::uint32_t> LocateBuildExpiry(const Pe::Image& image) {
                     continue;
                 }
                 const std::uint32_t entryRva = sec.Rva + pos;
-                const std::optional<Disasm::DecodedInsn> first = Disasm::DecodeOne(image, entryRva, 4);
-                const std::optional<Disasm::DecodedInsn> second =
-                    first.has_value() ? Disasm::DecodeOne(image, entryRva + first->Length, 8) : std::nullopt;
+                const std::optional<VoidcordDecodedInsn> first = api.DecodeOne(entryRva, 4);
+                const std::optional<VoidcordDecodedInsn> second =
+                    first.has_value() ? api.DecodeOne(entryRva + first->Length, 8) : std::nullopt;
                 if (first.has_value() && second.has_value() &&
-                    first->Kind == Disasm::OpKind::Xor && first->DstIsEax &&
-                    second->Kind == Disasm::OpKind::Cmp && second->SrcIsMemRdx &&
-                    second->MemDisp == 0x11 && second->Immediate == 0) {
+                    first->Kind == VOIDCORD_OP_XOR &&
+                    (first->Flags & VOIDCORD_INSN_DST_EAX) != 0 &&
+                    second->Kind == VOIDCORD_OP_CMP &&
+                    (second->Flags & VOIDCORD_INSN_SRC_MEM_RDX) != 0 &&
+                    second->MemDisp == 0x11 &&
+                    second->HasImmediate &&
+                    second->Immediate == 0) {
                     candidates.push_back(entryRva);
                     break;
                 }
@@ -92,7 +90,10 @@ std::optional<std::uint32_t> LocateBuildExpiry(const Pe::Image& image) {
     candidates.erase(std::unique(candidates.begin(), candidates.end()), candidates.end());
 
     if (candidates.size() != 1) {
-        Log::Writef("expiry: expected 1 build_expiry candidate, matched %zu", candidates.size());
+        char buf[128]{};
+        std::snprintf(buf, sizeof(buf),
+            "expiry-plugin: expected 1 build_expiry candidate, matched %zu", candidates.size());
+        api.Log(buf);
         return std::nullopt;
     }
     return candidates[0];
@@ -100,25 +101,31 @@ std::optional<std::uint32_t> LocateBuildExpiry(const Pe::Image& image) {
 
 } // namespace
 
-bool Disable(const Pe::Image& image, Cache& cache) {
-    const std::optional<std::uint32_t> expiryRva = cache.Resolve(
-        image, "expiry.state", ExpiryLocatorVersion,
-        [&image]() { return LocateBuildExpiry(image); });
-    if (!expiryRva) {
+extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostApi* rawApi) {
+    const voidcord::Sdk::HostApi api(rawApi);
+    if (!api.IsCompatible()) {
         return false;
     }
 
-    std::uint8_t* target = image.Ptr(*expiryRva);
-    Log::Writef("expiry: state at RVA 0x%X (orig bytes: %02X %02X %02X)",
+    const std::optional<std::uint32_t> expiryRva = api.ResolveRva(
+        "expiry.state", ExpiryLocatorVersion,
+        [&api]() { return LocateBuildExpiry(api); });
+    if (!expiryRva.has_value()) {
+        return false;
+    }
+
+    const std::uint8_t* target = api.Ptr(*expiryRva);
+    char buf[128]{};
+    std::snprintf(buf, sizeof(buf),
+        "expiry-plugin: state at RVA 0x%X (orig bytes: %02X %02X %02X)",
         *expiryRva, target[0], target[1], target[2]);
+    api.Log(buf);
 
-    if (!Patch::WriteCode(target, ReturnNotExpiring)) {
-        Log::Writef("expiry: VirtualProtect/write failed (err=%lu)", GetLastError());
+    if (!api.WriteCode(*expiryRva, ReturnNotExpiring)) {
+        api.Log("expiry-plugin: WriteCode failed");
         return false;
     }
 
-    Log::Write("expiry: patched with 'xor eax, eax; mov [rcx], eax; mov rax, rcx; ret' (disabled)");
+    api.Log("expiry-plugin: patched build_expiry::state (disabled)");
     return true;
 }
-
-} // namespace voidcord::Expiry
