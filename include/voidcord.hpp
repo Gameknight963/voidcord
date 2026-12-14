@@ -151,6 +151,16 @@ public:
         return raw_->WriteCode(rva, bytes.data(), bytes.size());
     }
 
+    template <typename FnPtr>
+    [[nodiscard]] bool HookFunction(std::uint32_t rva, FnPtr detour, FnPtr* outOriginal) const noexcept {
+        void* orig = nullptr;
+        if (!raw_->HookFunction(rva, reinterpret_cast<void*>(detour), &orig)) {
+            return false;
+        }
+        *outOriginal = reinterpret_cast<FnPtr>(orig);
+        return true;
+    }
+
     [[nodiscard]] std::filesystem::path GetPluginDataDir(const char* pluginName) const {
         wchar_t buf[512]{};
         const std::size_t len = raw_->GetPluginDataDir(pluginName, buf, 512);

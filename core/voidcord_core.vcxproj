@@ -22,21 +22,37 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="..\third_party\minhook\buffer.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\third_party\minhook\hde\hde64.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\third_party\minhook\hook.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <ObjectFileName>$(IntDir)minhook_hook.obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Include="..\third_party\minhook\trampoline.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
     <ClCompile Include="..\third_party\zydis\Zydis.c">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
     <ClCompile Include="cache.cpp" />
     <ClCompile Include="disasm.cpp" />
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="hook.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="patch.cpp" />
     <ClCompile Include="pe.cpp" />
     <ClCompile Include="plugins.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\third_party\minhook\MinHook.h" />
     <ClInclude Include="..\third_party\zydis\Zydis.h" />
     <ClInclude Include="cache.hpp" />
     <ClInclude Include="disasm.hpp" />
+    <ClInclude Include="hook.hpp" />
     <ClInclude Include="log.hpp" />
     <ClInclude Include="patch.hpp" />
     <ClInclude Include="pe.hpp" />

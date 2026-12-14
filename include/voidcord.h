@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define VOIDCORD_API_MAJOR 1u
-#define VOIDCORD_API_MINOR 0u
+#define VOIDCORD_API_MINOR 1u
 
 #if defined(_WIN32)
 #define VOIDCORD_PLUGIN_EXPORT __declspec(dllexport)
@@ -97,6 +97,7 @@ typedef size_t (*VoidcordDecodeRangeFn)(uint32_t beginRva, uint32_t endRva, Void
 typedef bool (*VoidcordResolveRvaFn)(const char* key, uint32_t version, VoidcordLocateRvaFn locate, void* userData, uint32_t* outRva);
 typedef bool (*VoidcordWriteCodeFn)(uint32_t rva, const uint8_t* bytes, size_t len);
 typedef size_t (*VoidcordGetPluginDataDirFn)(const char* pluginName, wchar_t* outBuf, size_t outBufChars);
+typedef bool (*VoidcordHookFunctionFn)(uint32_t rva, void* detour, void** outOriginal);
 
 struct VoidcordHostApi {
     uint32_t StructSize;
@@ -122,6 +123,7 @@ struct VoidcordHostApi {
     VoidcordResolveRvaFn ResolveRva;
     VoidcordWriteCodeFn WriteCode;
     VoidcordGetPluginDataDirFn GetPluginDataDir;
+    VoidcordHookFunctionFn HookFunction;
 };
 
 #ifdef __cplusplus

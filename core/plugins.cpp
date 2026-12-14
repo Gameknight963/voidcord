@@ -2,6 +2,7 @@
 
 #include "../include/voidcord.h"
 #include "disasm.hpp"
+#include "hook.hpp"
 #include "log.hpp"
 #include "patch.hpp"
 
@@ -192,10 +193,19 @@ bool ApiResolveRva(
 }
 
 bool ApiWriteCode(uint32_t rva, const uint8_t* bytes, size_t len) {
-    if (g_image == nullptr || bytes == nullptr || len == 0) {
+    if (g_image == nullptr || bytes == nullptr || len == 0 || len > 0xFFFFFFFFu) {
         return false;
     }
-    return Patch::WriteCode(g_image->Ptr(rva), std::span<const std::uint8_t>(bytes, len));
+    const std::uint32_t len32 = static_cast<std::uint32_t>(len);
+    if (Hook::HasOverlap(rva, len32)) {
+        Log::Writef("patch: rejected WriteCode at RVA 0x%X (%u bytes) — overlaps an installed hook", rva, len32);
+        return false;
+    }
+    if (!Patch::WriteCode(g_image->Ptr(rva), std::span<const std::uint8_t>(bytes, len))) {
+        return false;
+    }
+    Patch::RecordRange(rva, len32);
+    return true;
 }
 
 size_t ApiGetPluginDataDir(const char* pluginName, wchar_t* outBuf, size_t outBufChars) {
@@ -211,6 +221,13 @@ size_t ApiGetPluginDataDir(const char* pluginName, wchar_t* outBuf, size_t outBu
         std::memcpy(outBuf, str.c_str(), (str.size() + 1) * sizeof(wchar_t));
     }
     return str.size();
+}
+
+bool ApiHookFunction(uint32_t rva, void* detour, void** outOriginal) {
+    if (g_image == nullptr) {
+        return false;
+    }
+    return Hook::Attach(*g_image, rva, detour, outOriginal);
 }
 
 VoidcordHostApi MakeHostApi() {
@@ -234,6 +251,7 @@ VoidcordHostApi MakeHostApi() {
     api.ResolveRva = &ApiResolveRva;
     api.WriteCode = &ApiWriteCode;
     api.GetPluginDataDir = &ApiGetPluginDataDir;
+    api.HookFunction = &ApiHookFunction;
     return api;
 }
 
