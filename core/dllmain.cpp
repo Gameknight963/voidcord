@@ -1,5 +1,6 @@
 #include <Windows.h>
 
+#include "expiry.hpp"
 #include "gate.hpp"
 #include "log.hpp"
 #include "pe.hpp"
@@ -25,6 +26,7 @@ VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
 
     voidcord::Gate::Open(*image);
     voidcord::Gate::CloseEnforced(*image);
+    voidcord::Expiry::Disable(*image);
 }
 
 } // namespace

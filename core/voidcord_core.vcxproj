@@ -19,12 +19,14 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="expiry.cpp" />
     <ClCompile Include="gate.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="patch.cpp" />
     <ClCompile Include="pe.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="expiry.hpp" />
     <ClInclude Include="gate.hpp" />
     <ClInclude Include="log.hpp" />
     <ClInclude Include="patch.hpp" />
