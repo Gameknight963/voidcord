@@ -5,6 +5,7 @@
 
 #include <Windows.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -33,12 +34,24 @@ static_assert(offsetof(ObserveThunk, ObserveFn) == 0x18);
 static_assert(offsetof(ObserveThunk, OriginalFn) == 0x20);
 
 struct InterceptorEntry {
+    std::uint32_t OwnerId = 0;
     VoidcordHttpInterceptorFn Callback = nullptr;
     void* UserData = nullptr;
 };
 
+struct InFlightGuard {
+    std::atomic<int>& Counter;
+    explicit InFlightGuard(std::atomic<int>& counter) noexcept : Counter(counter) {
+        Counter.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~InFlightGuard() {
+        Counter.fetch_sub(1, std::memory_order_acq_rel);
+    }
+};
+
 std::mutex g_interceptorsMutex;
 std::vector<InterceptorEntry> g_interceptors;
+std::atomic<int> g_inFlightCalls{0};
 
 std::int32_t ReadI32(const std::uint8_t* p) {
     std::int32_t v = 0;
@@ -82,6 +95,8 @@ void InterceptRequest(void* /*self*/, void* req) {
         return;
     }
 
+    const InFlightGuard guard(g_inFlightCalls);
+
     std::uint8_t* reqBytes = static_cast<std::uint8_t*>(req);
     std::string_view url;
     std::uint64_t* lenSlot = nullptr;
@@ -107,8 +122,6 @@ void InterceptRequest(void* /*self*/, void* req) {
 
     for (const InterceptorEntry& entry : snapshot) {
         if (entry.Callback(&view, entry.UserData) == VOIDCORD_HTTP_DROP) {
-            // Zeroing url.len makes Url::parse("") fail cleanly with zero network I/O
-            // while keeping ptr/cap intact for Discord's own Rust allocator to free.
             *lenSlot = 0;
             return;
         }
@@ -231,13 +244,33 @@ bool Install(const Pe::Image& image, Cache& cache) {
     return true;
 }
 
-bool RegisterInterceptor(VoidcordHttpInterceptorFn callback, void* userData) {
+bool RegisterInterceptor(std::uint32_t ownerId, VoidcordHttpInterceptorFn callback, void* userData) {
     if (callback == nullptr) {
         return false;
     }
     std::lock_guard<std::mutex> lock(g_interceptorsMutex);
-    g_interceptors.push_back(InterceptorEntry{.Callback = callback, .UserData = userData});
+    g_interceptors.push_back(InterceptorEntry{
+        .OwnerId = ownerId,
+        .Callback = callback,
+        .UserData = userData,
+    });
     return true;
+}
+
+void UnregisterByOwner(std::uint32_t ownerId) {
+    {
+        std::lock_guard<std::mutex> lock(g_interceptorsMutex);
+        g_interceptors.erase(
+            std::remove_if(g_interceptors.begin(), g_interceptors.end(),
+                [ownerId](const InterceptorEntry& entry) {
+                    return entry.OwnerId == ownerId;
+                }),
+            g_interceptors.end());
+    }
+
+    while (g_inFlightCalls.load(std::memory_order_acquire) > 0) {
+        SwitchToThread();
+    }
 }
 
 } // namespace voidcord::Http

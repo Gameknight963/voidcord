@@ -14,6 +14,13 @@ VoidcordHttpVerdict OnHttpRequest(const voidcord::Sdk::HttpRequestView& req) {
 
 } // namespace
 
+extern "C" VOIDCORD_PLUGIN_EXPORT void voidcord_plugin_info(VoidcordPluginInfo* outInfo) {
+    outInfo->Name = "No Telemetry";
+    outInfo->Version = "0.1.0";
+    outInfo->Description = "Blocks Discord /science and /metrics/v2 requests";
+    outInfo->Flags = VOIDCORD_PLUGIN_CAN_UNLOAD;
+}
+
 extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostApi* rawApi) {
     const voidcord::Sdk::HostApi api(rawApi);
     if (!api.IsCompatible(2)) {

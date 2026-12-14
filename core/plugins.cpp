@@ -11,7 +11,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -21,9 +23,23 @@ namespace {
 
 namespace fs = std::filesystem;
 
+struct LoadedPlugin {
+    std::uint32_t Id = 0;
+    std::string Stem;
+    std::string FileName;
+    fs::path DllPath;
+    HMODULE Module = nullptr;
+    bool CanUnload = false;
+};
+
 const Pe::Image* g_image = nullptr;
 Cache* g_cache = nullptr;
 fs::path g_rootDir;
+
+std::mutex g_pluginsMutex;
+std::uint32_t g_nextPluginId = 1;
+std::unordered_map<std::string, LoadedPlugin> g_loaded;
+thread_local std::uint32_t g_currentPluginId = 0;
 
 VoidcordDecodedInsn ToAbiInsn(const Disasm::DecodedInsn& src) {
     VoidcordDecodedInsn dst{};
@@ -204,10 +220,12 @@ bool ApiWriteCode(uint32_t rva, const uint8_t* bytes, size_t len) {
         Log::Writef("patch: rejected WriteCode at RVA 0x%X (%u bytes) — overlaps an installed hook", rva, len32);
         return false;
     }
+    const std::uint8_t* target = g_image->Ptr(rva);
+    const std::vector<std::uint8_t> originalBytes(target, target + len);
     if (!Patch::WriteCode(g_image->Ptr(rva), std::span<const std::uint8_t>(bytes, len))) {
         return false;
     }
-    Patch::RecordRange(rva, len32);
+    Patch::RecordRange(g_currentPluginId, rva, originalBytes);
     return true;
 }
 
@@ -234,7 +252,7 @@ bool ApiHookFunction(uint32_t rva, void* detour, void** outOriginal) {
 }
 
 bool ApiRegisterHttpInterceptor(VoidcordHttpInterceptorFn callback, void* userData) {
-    return Http::RegisterInterceptor(callback, userData);
+    return Http::RegisterInterceptor(g_currentPluginId, callback, userData);
 }
 
 VoidcordHostApi MakeHostApi() {
@@ -261,6 +279,11 @@ VoidcordHostApi MakeHostApi() {
     api.HookFunction = &ApiHookFunction;
     api.RegisterHttpInterceptor = &ApiRegisterHttpInterceptor;
     return api;
+}
+
+const VoidcordHostApi& GetHostApi() {
+    static const VoidcordHostApi hostApi = MakeHostApi();
+    return hostApi;
 }
 
 std::unordered_map<std::string, bool> LoadPluginEnabledMap(const fs::path& rootDir) {
@@ -309,6 +332,171 @@ void SavePluginEnabledMap(
     }
 }
 
+bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
+    const std::string name = dllPath.filename().string();
+    const std::string stem = dllPath.stem().string();
+
+    const HMODULE mod = LoadLibraryW(dllPath.c_str());
+    if (mod == nullptr) {
+        Log::Writef("plugins: failed to load %s (err=%lu)", name.c_str(), GetLastError());
+        return false;
+    }
+
+    const VoidcordPluginInitFn initFn =
+        reinterpret_cast<VoidcordPluginInitFn>(GetProcAddress(mod, "voidcord_plugin_init"));
+    if (initFn == nullptr) {
+        Log::Writef("plugins: %s does not export voidcord_plugin_init", name.c_str());
+        FreeLibrary(mod);
+        return false;
+    }
+
+    bool canUnload = false;
+    const VoidcordPluginInfoFn infoFn =
+        reinterpret_cast<VoidcordPluginInfoFn>(GetProcAddress(mod, "voidcord_plugin_info"));
+    if (infoFn != nullptr) {
+        VoidcordPluginInfo info{};
+        info.StructSize = sizeof(VoidcordPluginInfo);
+        infoFn(&info);
+        canUnload = (info.Flags & VOIDCORD_PLUGIN_CAN_UNLOAD) != 0;
+    }
+
+    const std::uint32_t id = g_nextPluginId++;
+    g_currentPluginId = id;
+    const bool ok = initFn(&GetHostApi());
+    g_currentPluginId = 0;
+
+    if (!ok) {
+        Http::UnregisterByOwner(id);
+        if (g_image != nullptr) {
+            Patch::RestoreByOwner(*g_image, id);
+        }
+        FreeLibrary(mod);
+        Log::Writef("plugins: %s -> failed", name.c_str());
+        return false;
+    }
+
+    g_loaded.emplace(stem, LoadedPlugin{
+        .Id = id,
+        .Stem = stem,
+        .FileName = name,
+        .DllPath = dllPath,
+        .Module = mod,
+        .CanUnload = canUnload,
+    });
+
+    Log::Writef("plugins: %s -> %s", name.c_str(), hot ? "loaded (hot)" : "loaded");
+    return true;
+}
+
+void UnloadSinglePlugin(const std::string& stem) {
+    const std::unordered_map<std::string, LoadedPlugin>::iterator it = g_loaded.find(stem);
+    if (it == g_loaded.end()) {
+        return;
+    }
+
+    const LoadedPlugin plugin = it->second;
+    if (!plugin.CanUnload) {
+        Log::Writef("plugins: %s -> restart required to disable", plugin.FileName.c_str());
+        return;
+    }
+
+    const VoidcordPluginShutdownFn shutdownFn =
+        reinterpret_cast<VoidcordPluginShutdownFn>(GetProcAddress(plugin.Module, "voidcord_plugin_shutdown"));
+    if (shutdownFn != nullptr) {
+        shutdownFn();
+    }
+
+    Http::UnregisterByOwner(plugin.Id);
+    if (g_image != nullptr) {
+        Patch::RestoreByOwner(*g_image, plugin.Id);
+    }
+
+    g_loaded.erase(it);
+    FreeLibrary(plugin.Module);
+    Log::Writef("plugins: %s -> unloaded", plugin.FileName.c_str());
+}
+
+void ReconcilePluginsConfig() {
+    std::lock_guard<std::mutex> lock(g_pluginsMutex);
+    const std::unordered_map<std::string, bool> enabledMap = LoadPluginEnabledMap(g_rootDir);
+    const fs::path pluginsDir = g_rootDir / L"plugins";
+
+    // Unload any loaded plugin that is now disabled.
+    std::vector<std::string> toUnload;
+    for (const std::pair<const std::string, LoadedPlugin>& item : g_loaded) {
+        const std::unordered_map<std::string, bool>::const_iterator cfgIt = enabledMap.find(item.first);
+        if (cfgIt != enabledMap.end() && !cfgIt->second) {
+            toUnload.push_back(item.first);
+        }
+    }
+    for (const std::string& stem : toUnload) {
+        UnloadSinglePlugin(stem);
+    }
+
+    // Load any enabled plugin DLL that isn't currently loaded.
+    std::error_code ec;
+    for (const std::pair<const std::string, bool>& item : enabledMap) {
+        if (!item.second || g_loaded.find(item.first) != g_loaded.end()) {
+            continue;
+        }
+        const fs::path dllPath = pluginsDir / (item.first + ".dll");
+        if (fs::exists(dllPath, ec)) {
+            LoadSinglePlugin(dllPath, true);
+        }
+    }
+}
+
+void WatcherThreadProc() {
+    const HANDLE dirHandle = CreateFileW(
+        g_rootDir.c_str(),
+        FILE_LIST_DIRECTORY,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (dirHandle == INVALID_HANDLE_VALUE) {
+        Log::Writef("plugins: watcher failed to open root dir (err=%lu)", GetLastError());
+        return;
+    }
+
+    alignas(DWORD) std::uint8_t buffer[4096]{};
+    DWORD bytesReturned = 0;
+
+    while (ReadDirectoryChangesW(
+               dirHandle,
+               buffer,
+               sizeof(buffer),
+               FALSE,
+               FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME,
+               &bytesReturned,
+               nullptr,
+               nullptr)) {
+        bool cfgChanged = false;
+        std::size_t offset = 0;
+        while (offset < bytesReturned) {
+            const FILE_NOTIFY_INFORMATION* info =
+                reinterpret_cast<const FILE_NOTIFY_INFORMATION*>(buffer + offset);
+            const std::wstring_view fileName(info->FileName, info->FileNameLength / sizeof(wchar_t));
+            if (fileName == L"plugins.cfg") {
+                cfgChanged = true;
+                break;
+            }
+            if (info->NextEntryOffset == 0) {
+                break;
+            }
+            offset += info->NextEntryOffset;
+        }
+
+        if (cfgChanged) {
+            Sleep(100); // Debounce editor writes
+            ReconcilePluginsConfig();
+        }
+    }
+
+    CloseHandle(dirHandle);
+}
+
 } // namespace
 
 void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
@@ -318,6 +506,7 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
         return;
     }
 
+    std::lock_guard<std::mutex> lock(g_pluginsMutex);
     g_image = &image;
     g_cache = &cache;
     g_rootDir = fs::path(pathBuf).parent_path();
@@ -331,7 +520,6 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
 
     std::unordered_map<std::string, bool> enabledMap = LoadPluginEnabledMap(g_rootDir);
     bool configDirty = !fs::exists(g_rootDir / L"plugins.cfg", ec);
-    static const VoidcordHostApi hostApi = MakeHostApi();
 
     std::vector<fs::path> dlls;
     for (const fs::directory_entry& entry : fs::directory_iterator(pluginsDir, ec)) {
@@ -353,27 +541,20 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
             continue;
         }
 
-        const HMODULE mod = LoadLibraryW(dllPath.c_str());
-        if (mod == nullptr) {
-            Log::Writef("plugins: failed to load %s (err=%lu)", name.c_str(), GetLastError());
-            continue;
-        }
-
-        const VoidcordPluginInitFn initFn =
-            reinterpret_cast<VoidcordPluginInitFn>(GetProcAddress(mod, "voidcord_plugin_init"));
-        if (initFn == nullptr) {
-            Log::Writef("plugins: %s does not export voidcord_plugin_init", name.c_str());
-            FreeLibrary(mod);
-            continue;
-        }
-
-        const bool ok = initFn(&hostApi);
-        Log::Writef("plugins: %s -> %s", name.c_str(), ok ? "loaded" : "failed");
+        LoadSinglePlugin(dllPath, false);
     }
 
     if (configDirty) {
         SavePluginEnabledMap(g_rootDir, enabledMap);
     }
+}
+
+void StartWatcher() {
+    if (g_rootDir.empty()) {
+        return;
+    }
+    std::thread watcher(&WatcherThreadProc);
+    watcher.detach();
 }
 
 } // namespace voidcord::Plugins

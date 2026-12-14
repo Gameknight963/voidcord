@@ -9,30 +9,32 @@
 namespace {
 
 HMODULE g_self = nullptr;
+std::optional<voidcord::Pe::Image> g_image;
+voidcord::Cache g_cache;
 
 VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
     voidcord::Log::Init(g_self);
     voidcord::Log::Write("ApcInit: running before host entry point");
 
-    const std::optional<voidcord::Pe::Image> image = voidcord::Pe::Image::FromCurrentExe();
-    if (!image) {
+    g_image = voidcord::Pe::Image::FromCurrentExe();
+    if (!g_image) {
         voidcord::Log::Write("ApcInit: failed to parse host PE image");
         return;
     }
 
     voidcord::Log::Writef("ApcInit: host base=0x%llX, sections=%zu, pdata_funcs=%zu, build=%s",
-        static_cast<unsigned long long>(image->Base()),
-        image->Sections().size(),
-        image->Functions().size(),
-        image->BuildFingerprint().c_str());
+        static_cast<unsigned long long>(g_image->Base()),
+        g_image->Sections().size(),
+        g_image->Functions().size(),
+        g_image->BuildFingerprint().c_str());
 
-    voidcord::Cache cache;
-    cache.Load(g_self, *image);
+    g_cache.Load(g_self, *g_image);
 
-    voidcord::Http::Install(*image, cache);
-    voidcord::Plugins::LoadAll(g_self, *image, cache);
+    voidcord::Http::Install(*g_image, g_cache);
+    voidcord::Plugins::LoadAll(g_self, *g_image, g_cache);
 
-    cache.Save();
+    g_cache.Save();
+    voidcord::Plugins::StartWatcher();
 }
 
 } // namespace

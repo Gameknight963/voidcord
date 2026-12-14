@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define VOIDCORD_API_MAJOR 1u
-#define VOIDCORD_API_MINOR 2u
+#define VOIDCORD_API_MINOR 3u
 
 #if defined(_WIN32)
 #define VOIDCORD_PLUGIN_EXPORT __declspec(dllexport)
@@ -73,8 +73,26 @@ typedef struct VoidcordDecodedInsn {
 
 typedef struct VoidcordHostApi VoidcordHostApi;
 
-/* Plugin entry point: export `voidcord_plugin_init` from your plugin DLL. */
+typedef enum VoidcordPluginFlags {
+    VOIDCORD_PLUGIN_NONE       = 0u,
+    VOIDCORD_PLUGIN_CAN_UNLOAD = 1u << 0
+} VoidcordPluginFlags;
+
+typedef struct VoidcordPluginInfo {
+    uint32_t StructSize;
+    const char* Name;
+    const char* Version;
+    const char* Description;
+    uint32_t Flags;
+} VoidcordPluginInfo;
+
+/* Plugin entry points:
+ *   required: voidcord_plugin_init
+ *   optional: voidcord_plugin_info, voidcord_plugin_shutdown
+ */
 typedef bool (*VoidcordPluginInitFn)(const VoidcordHostApi* api);
+typedef void (*VoidcordPluginInfoFn)(VoidcordPluginInfo* outInfo);
+typedef void (*VoidcordPluginShutdownFn)(void);
 
 /* Callback typedefs */
 typedef bool (*VoidcordLocateRvaFn)(void* userData, uint32_t* outRva);
