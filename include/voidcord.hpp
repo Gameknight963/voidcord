@@ -60,6 +60,18 @@ public:
         return result;
     }
 
+    [[nodiscard]] std::size_t FunctionCount() const noexcept {
+        return raw_->GetFunctionCount();
+    }
+
+    [[nodiscard]] std::optional<VoidcordFunctionRange> GetFunction(std::size_t index) const noexcept {
+        VoidcordFunctionRange range{};
+        if (raw_->GetFunction(index, &range)) {
+            return range;
+        }
+        return std::nullopt;
+    }
+
     [[nodiscard]] std::optional<VoidcordFunctionRange> FindFunction(std::uint32_t rva) const noexcept {
         VoidcordFunctionRange range{};
         if (raw_->FindFunction(rva, &range)) {
@@ -76,6 +88,15 @@ public:
         return std::nullopt;
     }
 
+    [[nodiscard]] std::vector<std::uint32_t> FindData(std::string_view needle) const {
+        const std::size_t total = raw_->FindData(needle.data(), needle.size(), nullptr, 0);
+        std::vector<std::uint32_t> hits(total);
+        if (total > 0) {
+            raw_->FindData(needle.data(), needle.size(), hits.data(), hits.size());
+        }
+        return hits;
+    }
+
     [[nodiscard]] std::optional<VoidcordDecodedInsn> DecodeOne(
         std::uint32_t rva,
         std::uint32_t maxBytes) const noexcept {
@@ -84,6 +105,22 @@ public:
             return insn;
         }
         return std::nullopt;
+    }
+
+    [[nodiscard]] std::vector<VoidcordDecodedInsn> DecodeRange(
+        std::uint32_t beginRva,
+        std::uint32_t endRva) const {
+        std::vector<VoidcordDecodedInsn> result;
+        struct Collector {
+            static bool OnInsn(const VoidcordDecodedInsn* insn, void* userData) {
+                std::vector<VoidcordDecodedInsn>* out =
+                    static_cast<std::vector<VoidcordDecodedInsn>*>(userData);
+                out->push_back(*insn);
+                return true;
+            }
+        };
+        raw_->DecodeRange(beginRva, endRva, &Collector::OnInsn, &result);
+        return result;
     }
 
     template <typename LocateFn>

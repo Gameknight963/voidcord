@@ -87,6 +87,8 @@ typedef const char* (*VoidcordGetBuildFingerprintFn)(void);
 typedef bool (*VoidcordIsExecutableRvaFn)(uint32_t rva);
 typedef size_t (*VoidcordGetSectionCountFn)(void);
 typedef bool (*VoidcordGetSectionFn)(size_t index, VoidcordSection* outSection);
+typedef size_t (*VoidcordGetFunctionCountFn)(void);
+typedef bool (*VoidcordGetFunctionFn)(size_t index, VoidcordFunctionRange* outRange);
 typedef bool (*VoidcordFindFunctionFn)(uint32_t rva, VoidcordFunctionRange* outRange);
 typedef bool (*VoidcordFindFunctionExactFn)(uint32_t beginRva, VoidcordFunctionRange* outRange);
 typedef size_t (*VoidcordFindDataFn)(const void* needle, size_t needleLen, uint32_t* outRvas, size_t maxOut);
@@ -108,6 +110,8 @@ struct VoidcordHostApi {
     VoidcordIsExecutableRvaFn IsExecutableRva;
     VoidcordGetSectionCountFn GetSectionCount;
     VoidcordGetSectionFn GetSection;
+    VoidcordGetFunctionCountFn GetFunctionCount;
+    VoidcordGetFunctionFn GetFunction;
     VoidcordFindFunctionFn FindFunction;
     VoidcordFindFunctionExactFn FindFunctionExact;
     VoidcordFindDataFn FindData;

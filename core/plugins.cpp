@@ -85,6 +85,20 @@ bool ApiGetSection(size_t index, VoidcordSection* outSection) {
     return true;
 }
 
+size_t ApiGetFunctionCount(void) {
+    return g_image != nullptr ? g_image->Functions().size() : 0;
+}
+
+bool ApiGetFunction(size_t index, VoidcordFunctionRange* outRange) {
+    if (g_image == nullptr || outRange == nullptr || index >= g_image->Functions().size()) {
+        return false;
+    }
+    const Pe::FunctionRange& fn = g_image->Functions()[index];
+    outRange->BeginRva = fn.BeginRva;
+    outRange->EndRva = fn.EndRva;
+    return true;
+}
+
 bool ApiFindFunction(uint32_t rva, VoidcordFunctionRange* outRange) {
     if (g_image == nullptr || outRange == nullptr) {
         return false;
@@ -210,6 +224,8 @@ VoidcordHostApi MakeHostApi() {
     api.IsExecutableRva = &ApiIsExecutableRva;
     api.GetSectionCount = &ApiGetSectionCount;
     api.GetSection = &ApiGetSection;
+    api.GetFunctionCount = &ApiGetFunctionCount;
+    api.GetFunction = &ApiGetFunction;
     api.FindFunction = &ApiFindFunction;
     api.FindFunctionExact = &ApiFindFunctionExact;
     api.FindData = &ApiFindData;

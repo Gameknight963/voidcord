@@ -1,7 +1,6 @@
 #include <Windows.h>
 
 #include "cache.hpp"
-#include "gate.hpp"
 #include "log.hpp"
 #include "pe.hpp"
 #include "plugins.hpp"
@@ -29,8 +28,6 @@ VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
     voidcord::Cache cache;
     cache.Load(g_self, *image);
 
-    voidcord::Gate::Open(*image, cache);
-    voidcord::Gate::CloseEnforced(*image, cache);
     voidcord::Plugins::LoadAll(g_self, *image, cache);
 
     cache.Save();
