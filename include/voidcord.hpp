@@ -12,6 +12,13 @@
 
 namespace voidcord::Sdk {
 
+struct HttpRequestView {
+    std::string_view Method;
+    std::string_view Url;
+};
+
+using HttpInterceptorFn = VoidcordHttpVerdict (*)(const HttpRequestView& request);
+
 class HostApi {
 public:
     explicit HostApi(const VoidcordHostApi* raw) noexcept : raw_(raw) {}
@@ -159,6 +166,20 @@ public:
         }
         *outOriginal = reinterpret_cast<FnPtr>(orig);
         return true;
+    }
+
+    [[nodiscard]] bool RegisterHttpInterceptor(HttpInterceptorFn callback) const noexcept {
+        struct Trampoline {
+            static VoidcordHttpVerdict Call(const VoidcordHttpRequest* req, void* userData) {
+                HttpInterceptorFn fn = reinterpret_cast<HttpInterceptorFn>(userData);
+                const HttpRequestView view{
+                    .Method = std::string_view(req->Method, req->MethodLen),
+                    .Url = std::string_view(req->Url, req->UrlLen),
+                };
+                return fn(view);
+            }
+        };
+        return raw_->RegisterHttpInterceptor(&Trampoline::Call, reinterpret_cast<void*>(callback));
     }
 
     [[nodiscard]] std::filesystem::path GetPluginDataDir(const char* pluginName) const {

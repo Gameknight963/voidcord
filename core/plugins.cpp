@@ -3,6 +3,7 @@
 #include "../include/voidcord.h"
 #include "disasm.hpp"
 #include "hook.hpp"
+#include "http.hpp"
 #include "log.hpp"
 #include "patch.hpp"
 
@@ -230,6 +231,10 @@ bool ApiHookFunction(uint32_t rva, void* detour, void** outOriginal) {
     return Hook::Attach(*g_image, rva, detour, outOriginal);
 }
 
+bool ApiRegisterHttpInterceptor(VoidcordHttpInterceptorFn callback, void* userData) {
+    return Http::RegisterInterceptor(callback, userData);
+}
+
 VoidcordHostApi MakeHostApi() {
     VoidcordHostApi api{};
     api.StructSize = sizeof(VoidcordHostApi);
@@ -252,6 +257,7 @@ VoidcordHostApi MakeHostApi() {
     api.WriteCode = &ApiWriteCode;
     api.GetPluginDataDir = &ApiGetPluginDataDir;
     api.HookFunction = &ApiHookFunction;
+    api.RegisterHttpInterceptor = &ApiRegisterHttpInterceptor;
     return api;
 }
 

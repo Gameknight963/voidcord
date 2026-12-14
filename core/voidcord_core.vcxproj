@@ -42,6 +42,7 @@
     <ClCompile Include="disasm.cpp" />
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="hook.cpp" />
+    <ClCompile Include="http.cpp" />
     <ClCompile Include="log.cpp" />
     <ClCompile Include="patch.cpp" />
     <ClCompile Include="pe.cpp" />
@@ -53,6 +54,7 @@
     <ClInclude Include="cache.hpp" />
     <ClInclude Include="disasm.hpp" />
     <ClInclude Include="hook.hpp" />
+    <ClInclude Include="http.hpp" />
     <ClInclude Include="log.hpp" />
     <ClInclude Include="patch.hpp" />
     <ClInclude Include="pe.hpp" />

@@ -6,4 +6,5 @@
   <Project Path="core/voidcord_core.vcxproj" Id="7a4c2e91-9b3d-4f18-a612-5c8d3e1f4a09" />
   <Project Path="plugins/expiry/expiry.vcxproj" Id="d2e4f6a8-1b3c-4d5e-9f01-23456789abcd" />
   <Project Path="plugins/gate/gate.vcxproj" Id="e3f5a7b9-2c4d-5e6f-a012-3456789abcde" />
+  <Project Path="plugins/no_telemetry/no_telemetry.vcxproj" Id="f4a6b8c0-3d5e-6f70-b123-456789abcdef" />
 </Solution>
