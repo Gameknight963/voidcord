@@ -2,9 +2,58 @@
 
 #include <Windows.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace voidcord::Pe {
+
+namespace {
+
+struct CvInfoPdb70 {
+    DWORD CvSignature;
+    GUID Signature;
+    DWORD Age;
+};
+
+constexpr DWORD CvSignatureRsds = 0x53445352; // "RSDS"
+
+std::string ComputeFingerprint(std::uintptr_t base, const IMAGE_NT_HEADERS64* nt) {
+    const IMAGE_DATA_DIRECTORY& dbg = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    if (dbg.VirtualAddress != 0 && dbg.Size >= sizeof(IMAGE_DEBUG_DIRECTORY)) {
+        const IMAGE_DEBUG_DIRECTORY* entries =
+            reinterpret_cast<const IMAGE_DEBUG_DIRECTORY*>(base + dbg.VirtualAddress);
+        const std::size_t count = dbg.Size / sizeof(IMAGE_DEBUG_DIRECTORY);
+        for (std::size_t i = 0; i < count; ++i) {
+            const IMAGE_DEBUG_DIRECTORY& d = entries[i];
+            if (d.Type == IMAGE_DEBUG_TYPE_CODEVIEW &&
+                d.AddressOfRawData != 0 &&
+                d.SizeOfData >= sizeof(CvInfoPdb70)) {
+                const CvInfoPdb70* cv =
+                    reinterpret_cast<const CvInfoPdb70*>(base + d.AddressOfRawData);
+                if (cv->CvSignature == CvSignatureRsds) {
+                    const GUID& g = cv->Signature;
+                    char buf[96]{};
+                    std::snprintf(buf, sizeof(buf),
+                        "%08lX%04X%04X%02X%02X%02X%02X%02X%02X%02X%02X_%lu_%lX",
+                        g.Data1, g.Data2, g.Data3,
+                        g.Data4[0], g.Data4[1], g.Data4[2], g.Data4[3],
+                        g.Data4[4], g.Data4[5], g.Data4[6], g.Data4[7],
+                        cv->Age,
+                        nt->OptionalHeader.SizeOfImage);
+                    return std::string(buf);
+                }
+            }
+        }
+    }
+
+    char buf[64]{};
+    std::snprintf(buf, sizeof(buf), "%08lX_%08lX",
+        nt->FileHeader.TimeDateStamp,
+        nt->OptionalHeader.SizeOfImage);
+    return std::string(buf);
+}
+
+} // namespace
 
 std::optional<Image> Image::FromCurrentExe() {
     const HMODULE mod = GetModuleHandleW(nullptr);
@@ -26,6 +75,7 @@ std::optional<Image> Image::FromCurrentExe() {
 
     Image img;
     img.base_ = base;
+    img.fingerprint_ = ComputeFingerprint(base, nt);
 
     const IMAGE_SECTION_HEADER* sec = IMAGE_FIRST_SECTION(nt);
     const WORD numSections = nt->FileHeader.NumberOfSections;
@@ -70,6 +120,15 @@ std::optional<Image> Image::FromCurrentExe() {
     }
 
     return img;
+}
+
+bool Image::IsExecutableRva(std::uint32_t rva) const noexcept {
+    for (const Section& sec : sections_) {
+        if (sec.Executable && rva >= sec.Rva && rva < sec.Rva + sec.Size) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::optional<FunctionRange> Image::FindFunction(std::uint32_t rva) const noexcept {

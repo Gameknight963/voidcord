@@ -1,5 +1,6 @@
 #include "gate.hpp"
 
+#include "disasm.hpp"
 #include "log.hpp"
 #include "patch.hpp"
 
@@ -18,16 +19,14 @@ constexpr std::string_view GateBlockedLiteral = "desktop_access_gate_blocked";
 constexpr std::uint32_t LiteralReach = 512;
 constexpr std::uint32_t MaxStubSize = 64;
 
+constexpr std::uint32_t ReaderLocatorVersion = 1;
+constexpr std::uint32_t EnforcedLocatorVersion = 1;
+
 // mov al, 2; ret
 constexpr std::array<std::uint8_t, 3> ReturnNoGate = {0xB0, 0x02, 0xC3};
 
 // xor eax, eax; ret
 constexpr std::array<std::uint8_t, 3> ReturnFalse = {0x31, 0xC0, 0xC3};
-
-struct CallSite {
-    std::uint32_t SiteRva = 0;
-    std::uint32_t TargetRva = 0;
-};
 
 std::int32_t ReadI32(const std::uint8_t* p) {
     std::int32_t v = 0;
@@ -35,7 +34,6 @@ std::int32_t ReadI32(const std::uint8_t* p) {
     return v;
 }
 
-// Finds the unique .pdata function that loads the string literal containing `GateBlockedLiteral`.
 std::optional<Pe::FunctionRange> FindGatePage(const Pe::Image& image) {
     const std::vector<std::uint32_t> strHits = image.FindData(GateBlockedLiteral);
     if (strHits.empty()) {
@@ -109,45 +107,45 @@ std::optional<Pe::FunctionRange> FindGatePage(const Pe::Image& image) {
     return pages[0];
 }
 
-// Collects direct `call rel32` (0xE8) instructions in `fn` whose targets are valid .pdata function starts.
-std::vector<CallSite> FindDirectCalls(const Pe::Image& image, const Pe::FunctionRange& fn) {
-    std::vector<CallSite> calls;
-    if (fn.Size() < 5) {
-        return calls;
-    }
-    const std::uint8_t* code = image.Ptr(fn.BeginRva);
-    const std::uint32_t limit = fn.Size() - 4;
-    for (std::uint32_t i = 0; i < limit; ++i) {
-        if (code[i] != 0xE8) {
-            continue;
-        }
-        const std::uint32_t siteRva = fn.BeginRva + i;
-        const std::int64_t target =
-            static_cast<std::int64_t>(siteRva) + 5 + ReadI32(code + i + 1);
-        if (target <= 0 || target > 0xFFFFFFFFLL) {
-            continue;
-        }
-        const std::uint32_t targetRva = static_cast<std::uint32_t>(target);
-        if (image.FindFunctionExact(targetRva).has_value()) {
-            calls.push_back(CallSite{.SiteRva = siteRva, .TargetRva = targetRva});
+std::vector<std::uint32_t> CollectDirectCalls(const Pe::Image& image, const Pe::FunctionRange& fn) {
+    const std::vector<Disasm::DecodedInsn> insns = Disasm::DecodeRange(image, fn.BeginRva, fn.EndRva);
+    std::vector<std::uint32_t> targets;
+    for (const Disasm::DecodedInsn& insn : insns) {
+        if (insn.Kind == Disasm::OpKind::Call && insn.TargetRva.has_value()) {
+            targets.push_back(*insn.TargetRva);
         }
     }
-    return calls;
+    return targets;
 }
 
-std::optional<std::uint32_t> LocateReader(const Pe::Image& image, const Pe::FunctionRange& page) {
-    const std::vector<CallSite> calls = FindDirectCalls(image, page);
+std::optional<std::uint32_t> LocateReader(const Pe::Image& image) {
+    const std::optional<Pe::FunctionRange> page = FindGatePage(image);
+    if (!page) {
+        return std::nullopt;
+    }
+    Log::Writef("gate: page function at RVA 0x%X..0x%X (%u bytes)",
+        page->BeginRva, page->EndRva, page->Size());
+
+    const std::vector<Disasm::DecodedInsn> insns =
+        Disasm::DecodeRange(image, page->BeginRva, page->EndRva);
+
+    std::vector<std::uint32_t> calls;
+    for (const Disasm::DecodedInsn& insn : insns) {
+        if (insn.Kind == Disasm::OpKind::Call && insn.TargetRva.has_value()) {
+            calls.push_back(*insn.TargetRva);
+        }
+    }
 
     // Pattern 1 (non-inlined stub): adjacent calls (A, B) where A is <= 64 bytes and A's first call is B.
     std::vector<std::uint32_t> candidates;
     for (std::size_t i = 0; i + 1 < calls.size(); ++i) {
-        const std::optional<Pe::FunctionRange> stub = image.FindFunctionExact(calls[i].TargetRva);
+        const std::optional<Pe::FunctionRange> stub = image.FindFunctionExact(calls[i]);
         if (!stub || stub->Size() > MaxStubSize) {
             continue;
         }
-        const std::vector<CallSite> stubCalls = FindDirectCalls(image, *stub);
-        if (!stubCalls.empty() && stubCalls[0].TargetRva == calls[i + 1].TargetRva) {
-            candidates.push_back(calls[i + 1].TargetRva);
+        const std::vector<std::uint32_t> stubCalls = CollectDirectCalls(image, *stub);
+        if (!stubCalls.empty() && stubCalls[0] == calls[i + 1]) {
+            candidates.push_back(calls[i + 1]);
         }
     }
 
@@ -157,19 +155,21 @@ std::optional<std::uint32_t> LocateReader(const Pe::Image& image, const Pe::Func
         return candidates[0];
     }
 
-    // Pattern 2 (inlined check): `call target` immediately followed by `cmp al, 2` (3C 02) or `nop; cmp al, 2`.
+    // Pattern 2 (inlined check): `call target` followed by `cmp al, 2` (skipping optional `nop`).
     candidates.clear();
-    for (const CallSite& c : calls) {
-        const std::uint32_t after = c.SiteRva + 5;
-        if (after + 2 > page.EndRva) {
+    for (std::size_t i = 0; i + 1 < insns.size(); ++i) {
+        if (insns[i].Kind != Disasm::OpKind::Call || !insns[i].TargetRva.has_value()) {
             continue;
         }
-        const std::uint8_t* next = image.Ptr(after);
-        const bool directCmp = (next[0] == 0x3C && next[1] == 0x02);
-        const bool nopCmp = (after + 3 <= page.EndRva &&
-            next[0] == 0x90 && next[1] == 0x3C && next[2] == 0x02);
-        if (directCmp || nopCmp) {
-            candidates.push_back(c.TargetRva);
+        std::size_t next = i + 1;
+        if (next < insns.size() && insns[next].Kind == Disasm::OpKind::Nop) {
+            ++next;
+        }
+        if (next < insns.size() &&
+            insns[next].Kind == Disasm::OpKind::Cmp &&
+            insns[next].DstIsAl &&
+            insns[next].Immediate == 2) {
+            candidates.push_back(*insns[i].TargetRva);
         }
     }
 
@@ -189,92 +189,71 @@ bool MatchesEnforcedShape(const Pe::Image& image, const Pe::FunctionRange& fn) {
         return false;
     }
 
-    const std::uint8_t* code = image.Ptr(fn.BeginRva);
-    std::uint32_t pos = 0;
+    // Fast pre-filter before Zydis decode: must start with `push rax` (50) or `sub rsp, imm8` (48 83 EC)
+    // and end with `ret` (C3).
+    const std::uint8_t* raw = image.Ptr(fn.BeginRva);
+    const bool validHead = (raw[0] == 0x50) || (raw[0] == 0x48 && raw[1] == 0x83 && raw[2] == 0xEC);
+    if (!validHead || raw[size - 1] != 0xC3) {
+        return false;
+    }
 
-    // 1. Prologue: `push rax` (50) or `sub rsp, imm8` (48 83 EC imm8)
-    if (code[0] == 0x50) {
-        pos = 1;
-    } else if (code[0] == 0x48 && code[1] == 0x83 && code[2] == 0xEC) {
-        pos = 4;
+    const std::vector<Disasm::DecodedInsn> insns =
+        Disasm::DecodeRange(image, fn.BeginRva, fn.EndRva);
+    if (insns.size() < 7 || insns.size() > 10) {
+        return false;
+    }
+
+    std::size_t i = 0;
+
+    // 1. Prologue: `push rax` or `sub rsp, imm`
+    if (insns[i].Kind == Disasm::OpKind::Push ||
+        (insns[i].Kind == Disasm::OpKind::Sub && insns[i].DstIsRsp)) {
+        ++i;
     } else {
         return false;
     }
 
     // 2. State pointer off rcx:
-    //    Variant A: `mov eax, imm32; add rax, [rcx]; mov rcx, rax`
-    //    Variant B: `mov rcx, [rcx]; add rcx, imm8/imm32`
-    if (pos + 11 <= size &&
-        code[pos] == 0xB8 &&
-        code[pos + 5] == 0x48 && code[pos + 6] == 0x03 && code[pos + 7] == 0x01 &&
-        code[pos + 8] == 0x48 && code[pos + 9] == 0x89 && code[pos + 10] == 0xC1) {
-        pos += 11;
-    } else if (pos + 7 <= size &&
-               code[pos] == 0x48 && code[pos + 1] == 0x8B && code[pos + 2] == 0x09) {
-        pos += 3;
-        if (pos + 4 <= size &&
-            code[pos] == 0x48 && code[pos + 1] == 0x83 && code[pos + 2] == 0xC1) {
-            pos += 4;
-        } else if (pos + 7 <= size &&
-                   code[pos] == 0x48 && code[pos + 1] == 0x81 && code[pos + 2] == 0xC1) {
-            pos += 7;
-        } else {
-            return false;
-        }
+    //    Variant A: `mov eax, imm; add rax, [rcx]; mov rcx, rax`
+    //    Variant B: `mov rcx, [rcx]; add rcx, imm`
+    if (i + 3 <= insns.size() &&
+        insns[i].Kind == Disasm::OpKind::Mov && insns[i].DstIsEax && insns[i].Immediate.has_value() &&
+        insns[i + 1].Kind == Disasm::OpKind::Add && insns[i + 1].DstIsRax && insns[i + 1].SrcIsMemRcx && insns[i + 1].MemDisp == 0 &&
+        insns[i + 2].Kind == Disasm::OpKind::Mov && insns[i + 2].DstIsRcx && insns[i + 2].SrcIsRax) {
+        i += 3;
+    } else if (i + 2 <= insns.size() &&
+               insns[i].Kind == Disasm::OpKind::Mov && insns[i].DstIsRcx && insns[i].SrcIsMemRcx && insns[i].MemDisp == 0 &&
+               insns[i + 1].Kind == Disasm::OpKind::Add && insns[i + 1].DstIsRcx && insns[i + 1].Immediate.has_value()) {
+        i += 2;
     } else {
         return false;
     }
 
-    // 3. `call rel32` into an executable section (callee may be a leaf function omitted from .pdata)
-    if (pos + 5 > size || code[pos] != 0xE8) {
+    // 3. `call <executable target>`
+    if (i + 5 != insns.size() ||
+        insns[i].Kind != Disasm::OpKind::Call ||
+        !insns[i].TargetRva.has_value() ||
+        !image.IsExecutableRva(*insns[i].TargetRva)) {
         return false;
     }
-    const std::uint32_t callSiteRva = fn.BeginRva + pos;
-    const std::int64_t callTarget =
-        static_cast<std::int64_t>(callSiteRva) + 5 + ReadI32(code + pos + 1);
-    if (callTarget <= 0 || callTarget > 0xFFFFFFFFLL) {
-        return false;
-    }
-    const std::uint32_t callTargetRva = static_cast<std::uint32_t>(callTarget);
-    bool targetInCode = false;
-    for (const Pe::Section& sec : image.Sections()) {
-        if (sec.Executable && callTargetRva >= sec.Rva && callTargetRva < sec.Rva + sec.Size) {
-            targetInCode = true;
-            break;
-        }
-    }
-    if (!targetInCode) {
-        return false;
-    }
-    pos += 5;
+    ++i;
 
-    // 4. `mov al, [rax + disp]` (8A 00 | 8A 40 disp8 | 8A 80 disp32) + `xor al, 1` (34 01)
-    if (pos + 2 <= size && code[pos] == 0x8A && code[pos + 1] == 0x00) {
-        pos += 2;
-    } else if (pos + 3 <= size && code[pos] == 0x8A && code[pos + 1] == 0x40) {
-        pos += 3;
-    } else if (pos + 6 <= size && code[pos] == 0x8A && code[pos + 1] == 0x80) {
-        pos += 6;
-    } else {
+    // 4. `mov al, [rax + disp]` + `xor al, 1`
+    if (insns[i].Kind != Disasm::OpKind::Mov || !insns[i].DstIsAl || !insns[i].SrcIsMemRax) {
         return false;
     }
+    ++i;
 
-    if (pos + 2 > size || code[pos] != 0x34 || code[pos + 1] != 0x01) {
+    if (insns[i].Kind != Disasm::OpKind::Xor || !insns[i].DstIsAl || insns[i].Immediate != 1) {
         return false;
     }
-    pos += 2;
+    ++i;
 
-    // 5. Epilogue (`pop rax/rcx` or `add rsp, imm8`) + `ret` (C3) at exact function end
-    if (pos + 2 == size && (code[pos] == 0x58 || code[pos] == 0x59) && code[pos + 1] == 0xC3) {
-        return true;
-    }
-    if (pos + 5 == size &&
-        code[pos] == 0x48 && code[pos + 1] == 0x83 && code[pos + 2] == 0xC4 &&
-        code[pos + 4] == 0xC3) {
-        return true;
-    }
-
-    return false;
+    // 5. Epilogue (`pop` or `add rsp, imm`) + `ret`
+    const bool validEpilogue =
+        insns[i].Kind == Disasm::OpKind::Pop ||
+        (insns[i].Kind == Disasm::OpKind::Add && insns[i].DstIsRsp);
+    return validEpilogue && insns[i + 1].Kind == Disasm::OpKind::Ret;
 }
 
 std::optional<std::uint32_t> LocateEnforced(const Pe::Image& image) {
@@ -294,15 +273,10 @@ std::optional<std::uint32_t> LocateEnforced(const Pe::Image& image) {
 
 } // namespace
 
-bool Open(const Pe::Image& image) {
-    const std::optional<Pe::FunctionRange> page = FindGatePage(image);
-    if (!page) {
-        return false;
-    }
-    Log::Writef("gate: page function at RVA 0x%X..0x%X (%u bytes)",
-        page->BeginRva, page->EndRva, page->Size());
-
-    const std::optional<std::uint32_t> readerRva = LocateReader(image, *page);
+bool Open(const Pe::Image& image, Cache& cache) {
+    const std::optional<std::uint32_t> readerRva = cache.Resolve(
+        image, "gate.reader", ReaderLocatorVersion,
+        [&image]() { return LocateReader(image); });
     if (!readerRva) {
         return false;
     }
@@ -320,8 +294,10 @@ bool Open(const Pe::Image& image) {
     return true;
 }
 
-bool CloseEnforced(const Pe::Image& image) {
-    const std::optional<std::uint32_t> enforcedRva = LocateEnforced(image);
+bool CloseEnforced(const Pe::Image& image, Cache& cache) {
+    const std::optional<std::uint32_t> enforcedRva = cache.Resolve(
+        image, "gate.enforced", EnforcedLocatorVersion,
+        [&image]() { return LocateEnforced(image); });
     if (!enforcedRva) {
         return false;
     }

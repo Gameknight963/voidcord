@@ -13,11 +13,20 @@
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
   <ItemDefinitionGroup>
+    <ClCompile>
+      <AdditionalIncludeDirectories>..\third_party\zydis;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>ZYDIS_STATIC_BUILD;ZYCORE_STATIC_BUILD;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
+    <ClCompile Include="..\third_party\zydis\Zydis.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="cache.cpp" />
+    <ClCompile Include="disasm.cpp" />
     <ClCompile Include="dllmain.cpp" />
     <ClCompile Include="expiry.cpp" />
     <ClCompile Include="gate.cpp" />
@@ -26,6 +35,9 @@
     <ClCompile Include="pe.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\third_party\zydis\Zydis.h" />
+    <ClInclude Include="cache.hpp" />
+    <ClInclude Include="disasm.hpp" />
     <ClInclude Include="expiry.hpp" />
     <ClInclude Include="gate.hpp" />
     <ClInclude Include="log.hpp" />

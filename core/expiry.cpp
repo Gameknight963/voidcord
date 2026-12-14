@@ -1,5 +1,6 @@
 #include "expiry.hpp"
 
+#include "disasm.hpp"
 #include "log.hpp"
 #include "patch.hpp"
 
@@ -20,6 +21,7 @@ constexpr std::uint32_t NagMs = 7u * 86'400'000u;
 
 constexpr std::uint32_t NagSearchWindow = 256;
 constexpr std::uint32_t EntryLookback = 256;
+constexpr std::uint32_t ExpiryLocatorVersion = 1;
 
 // xor eax, eax; mov dword ptr [rcx], eax; mov rax, rcx; ret
 constexpr std::array<std::uint8_t, 8> ReturnNotExpiring = {
@@ -59,21 +61,27 @@ std::optional<std::uint32_t> LocateBuildExpiry(const Pe::Image& image) {
                 continue;
             }
 
-            // Verify 7-day nag constant appears shortly after 14-day constant.
             const std::uint32_t winLen = (std::min)(NagSearchWindow, sec.Size - i);
             if (!ContainsU32(bytes + i, winLen, NagMs)) {
                 continue;
             }
 
-            // Search backward within EntryLookback for `xor eax, eax; cmp byte ptr [rdx + 0x11], 0x0`
-            // (31 C0 80 7A 11 00), the sret build_expiry::state entry.
+            // Search backward within EntryLookback for `xor eax, eax` followed by `cmp byte ptr [rdx + 0x11], 0`.
             const std::uint32_t backStart = i > EntryLookback ? i - EntryLookback : 0;
             for (std::uint32_t j = i; j >= backStart + 6; --j) {
                 const std::uint32_t pos = j - 6;
-                if (bytes[pos] == 0x31 && bytes[pos + 1] == 0xC0 &&
-                    bytes[pos + 2] == 0x80 && bytes[pos + 3] == 0x7A &&
-                    bytes[pos + 4] == 0x11 && bytes[pos + 5] == 0x00) {
-                    candidates.push_back(sec.Rva + pos);
+                if (bytes[pos] != 0x31 || bytes[pos + 1] != 0xC0) {
+                    continue;
+                }
+                const std::uint32_t entryRva = sec.Rva + pos;
+                const std::optional<Disasm::DecodedInsn> first = Disasm::DecodeOne(image, entryRva, 4);
+                const std::optional<Disasm::DecodedInsn> second =
+                    first.has_value() ? Disasm::DecodeOne(image, entryRva + first->Length, 8) : std::nullopt;
+                if (first.has_value() && second.has_value() &&
+                    first->Kind == Disasm::OpKind::Xor && first->DstIsEax &&
+                    second->Kind == Disasm::OpKind::Cmp && second->SrcIsMemRdx &&
+                    second->MemDisp == 0x11 && second->Immediate == 0) {
+                    candidates.push_back(entryRva);
                     break;
                 }
             }
@@ -92,8 +100,10 @@ std::optional<std::uint32_t> LocateBuildExpiry(const Pe::Image& image) {
 
 } // namespace
 
-bool Disable(const Pe::Image& image) {
-    const std::optional<std::uint32_t> expiryRva = LocateBuildExpiry(image);
+bool Disable(const Pe::Image& image, Cache& cache) {
+    const std::optional<std::uint32_t> expiryRva = cache.Resolve(
+        image, "expiry.state", ExpiryLocatorVersion,
+        [&image]() { return LocateBuildExpiry(image); });
     if (!expiryRva) {
         return false;
     }

@@ -1,5 +1,6 @@
 #include <Windows.h>
 
+#include "cache.hpp"
 #include "expiry.hpp"
 #include "gate.hpp"
 #include "log.hpp"
@@ -19,14 +20,20 @@ VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
         return;
     }
 
-    voidcord::Log::Writef("ApcInit: host base=0x%llX, sections=%zu, pdata_funcs=%zu",
+    voidcord::Log::Writef("ApcInit: host base=0x%llX, sections=%zu, pdata_funcs=%zu, build=%s",
         static_cast<unsigned long long>(image->Base()),
         image->Sections().size(),
-        image->Functions().size());
+        image->Functions().size(),
+        image->BuildFingerprint().c_str());
 
-    voidcord::Gate::Open(*image);
-    voidcord::Gate::CloseEnforced(*image);
-    voidcord::Expiry::Disable(*image);
+    voidcord::Cache cache;
+    cache.Load(g_self, *image);
+
+    voidcord::Gate::Open(*image, cache);
+    voidcord::Gate::CloseEnforced(*image, cache);
+    voidcord::Expiry::Disable(*image, cache);
+
+    cache.Save();
 }
 
 } // namespace
