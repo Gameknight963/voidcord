@@ -33,6 +33,15 @@ struct LoadedPlugin {
     bool CanUnload = false;
 };
 
+struct PluginStateRecord {
+    std::string Stem;
+    std::string Status = "disabled";
+    std::string Name;
+    std::string Version;
+    std::string Description;
+    bool CanUnload = false;
+};
+
 const Pe::Image* g_image = nullptr;
 Cache* g_cache = nullptr;
 fs::path g_rootDir;
@@ -40,6 +49,7 @@ fs::path g_rootDir;
 std::mutex g_pluginsMutex;
 std::uint32_t g_nextPluginId = 1;
 std::unordered_map<std::string, LoadedPlugin> g_loaded;
+std::unordered_map<std::string, PluginStateRecord> g_states;
 thread_local std::uint32_t g_currentPluginId = 0;
 
 VoidcordDecodedInsn ToAbiInsn(const Disasm::DecodedInsn& src) {
@@ -341,12 +351,61 @@ void SavePluginEnabledMap(
     }
 }
 
+void WriteStateFile() {
+    if (g_rootDir.empty()) {
+        return;
+    }
+
+    const fs::path tmpPath = g_rootDir / L"voidcord.state.tmp";
+    const fs::path finalPath = g_rootDir / L"voidcord.state";
+
+    {
+        std::ofstream out(tmpPath, std::ios::out | std::ios::trunc);
+        if (!out.is_open()) {
+            Log::Write("plugins: failed to write voidcord.state.tmp");
+            return;
+        }
+
+        out << "pid=" << GetCurrentProcessId() << '\n';
+        out << "build=" << (g_image != nullptr ? g_image->BuildFingerprint() : "") << '\n';
+        out << "http_hooked=" << (Http::IsInstalled() ? '1' : '0') << '\n';
+        out << "gateway_events=" << Gateway::HookedEventCount() << '\n';
+
+        std::vector<std::string> stems;
+        stems.reserve(g_states.size());
+        for (const std::pair<const std::string, PluginStateRecord>& item : g_states) {
+            stems.push_back(item.first);
+        }
+        std::sort(stems.begin(), stems.end());
+
+        for (const std::string& stem : stems) {
+            const PluginStateRecord& rec = g_states.at(stem);
+            out << '\n';
+            out << "plugin." << stem << ".status=" << rec.Status << '\n';
+            out << "plugin." << stem << ".name=" << (rec.Name.empty() ? stem : rec.Name) << '\n';
+            if (!rec.Version.empty()) {
+                out << "plugin." << stem << ".version=" << rec.Version << '\n';
+            }
+            if (!rec.Description.empty()) {
+                out << "plugin." << stem << ".description=" << rec.Description << '\n';
+            }
+            out << "plugin." << stem << ".can_unload=" << (rec.CanUnload ? '1' : '0') << '\n';
+        }
+    }
+
+    MoveFileExW(tmpPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING);
+}
+
 bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
     const std::string name = dllPath.filename().string();
     const std::string stem = dllPath.stem().string();
 
+    PluginStateRecord& state = g_states[stem];
+    state.Stem = stem;
+
     const HMODULE mod = LoadLibraryW(dllPath.c_str());
     if (mod == nullptr) {
+        state.Status = "failed";
         Log::Writef("plugins: failed to load %s (err=%lu)", name.c_str(), GetLastError());
         return false;
     }
@@ -354,6 +413,7 @@ bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
     const VoidcordPluginInitFn initFn =
         reinterpret_cast<VoidcordPluginInitFn>(GetProcAddress(mod, "voidcord_plugin_init"));
     if (initFn == nullptr) {
+        state.Status = "failed";
         Log::Writef("plugins: %s does not export voidcord_plugin_init", name.c_str());
         FreeLibrary(mod);
         return false;
@@ -366,7 +426,11 @@ bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
         VoidcordPluginInfo info{};
         info.StructSize = sizeof(VoidcordPluginInfo);
         infoFn(&info);
+        if (info.Name != nullptr) state.Name = info.Name;
+        if (info.Version != nullptr) state.Version = info.Version;
+        if (info.Description != nullptr) state.Description = info.Description;
         canUnload = (info.Flags & VOIDCORD_PLUGIN_CAN_UNLOAD) != 0;
+        state.CanUnload = canUnload;
     }
 
     const std::uint32_t id = g_nextPluginId++;
@@ -381,6 +445,7 @@ bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
             Patch::RestoreByOwner(*g_image, id);
         }
         FreeLibrary(mod);
+        state.Status = "failed";
         Log::Writef("plugins: %s -> failed", name.c_str());
         return false;
     }
@@ -393,6 +458,7 @@ bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
         .Module = mod,
         .CanUnload = canUnload,
     });
+    state.Status = "loaded";
 
     Log::Writef("plugins: %s -> %s", name.c_str(), hot ? "loaded (hot)" : "loaded");
     return true;
@@ -406,6 +472,7 @@ void UnloadSinglePlugin(const std::string& stem) {
 
     const LoadedPlugin plugin = it->second;
     if (!plugin.CanUnload) {
+        g_states[stem].Status = "pending_restart";
         Log::Writef("plugins: %s -> restart required to disable", plugin.FileName.c_str());
         return;
     }
@@ -424,6 +491,7 @@ void UnloadSinglePlugin(const std::string& stem) {
 
     g_loaded.erase(it);
     FreeLibrary(plugin.Module);
+    g_states[stem].Status = "disabled";
     Log::Writef("plugins: %s -> unloaded", plugin.FileName.c_str());
 }
 
@@ -438,6 +506,8 @@ void ReconcilePluginsConfig() {
         const std::unordered_map<std::string, bool>::const_iterator cfgIt = enabledMap.find(item.first);
         if (cfgIt != enabledMap.end() && !cfgIt->second) {
             toUnload.push_back(item.first);
+        } else if (cfgIt != enabledMap.end() && cfgIt->second) {
+            g_states[item.first].Status = "loaded";
         }
     }
     for (const std::string& stem : toUnload) {
@@ -455,6 +525,8 @@ void ReconcilePluginsConfig() {
             LoadSinglePlugin(dllPath, true);
         }
     }
+
+    WriteStateFile();
 }
 
 void WatcherThreadProc() {
@@ -526,6 +598,7 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
     std::error_code ec;
     if (!fs::exists(pluginsDir, ec) || !fs::is_directory(pluginsDir, ec)) {
         Log::Write("plugins: no plugins directory found, skipping");
+        WriteStateFile();
         return;
     }
 
@@ -548,6 +621,9 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
             enabledMap.emplace(stem, true);
             configDirty = true;
         } else if (!it->second) {
+            PluginStateRecord& state = g_states[stem];
+            state.Stem = stem;
+            state.Status = "disabled";
             Log::Writef("plugins: %s -> disabled", name.c_str());
             continue;
         }
@@ -558,6 +634,7 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
     if (configDirty) {
         SavePluginEnabledMap(g_rootDir, enabledMap);
     }
+    WriteStateFile();
 }
 
 void StartWatcher() {

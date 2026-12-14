@@ -294,6 +294,13 @@ std::optional<std::uint32_t> LocateEnforced(const voidcord::Sdk::HostApi& api) {
 
 } // namespace
 
+extern "C" VOIDCORD_PLUGIN_EXPORT void voidcord_plugin_info(VoidcordPluginInfo* outInfo) {
+    outInfo->Name = "Access Gate";
+    outInfo->Version = "0.1.0";
+    outInfo->Description = "Bypasses Phoenix access gate and restores notifications";
+    outInfo->Flags = VOIDCORD_PLUGIN_NONE;
+}
+
 extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostApi* rawApi) {
     const voidcord::Sdk::HostApi api(rawApi);
     if (!api.IsCompatible()) {

@@ -362,6 +362,10 @@ bool Install(const Pe::Image& image) {
     return swapped > 0;
 }
 
+std::size_t HookedEventCount() {
+    return g_originals.size();
+}
+
 bool RegisterInterceptor(
     std::uint32_t ownerId,
     const char* eventName,

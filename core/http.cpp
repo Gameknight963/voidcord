@@ -52,6 +52,7 @@ struct InFlightGuard {
 std::mutex g_interceptorsMutex;
 std::vector<InterceptorEntry> g_interceptors;
 std::atomic<int> g_inFlightCalls{0};
+bool g_installed = false;
 
 std::int32_t ReadI32(const std::uint8_t* p) {
     std::int32_t v = 0;
@@ -240,8 +241,13 @@ bool Install(const Pe::Image& image, Cache& cache) {
     }
 
     thunk->OriginalFn = original;
+    g_installed = true;
     Log::Writef("http: hooked ReqwestTransport::send at RVA 0x%X", *sendRva);
     return true;
+}
+
+bool IsInstalled() {
+    return g_installed;
 }
 
 bool RegisterInterceptor(std::uint32_t ownerId, VoidcordHttpInterceptorFn callback, void* userData) {
