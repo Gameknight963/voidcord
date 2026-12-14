@@ -2,6 +2,7 @@
 
 #include "../include/voidcord.h"
 #include "disasm.hpp"
+#include "gateway.hpp"
 #include "hook.hpp"
 #include "http.hpp"
 #include "log.hpp"
@@ -255,6 +256,13 @@ bool ApiRegisterHttpInterceptor(VoidcordHttpInterceptorFn callback, void* userDa
     return Http::RegisterInterceptor(g_currentPluginId, callback, userData);
 }
 
+bool ApiRegisterGatewayInterceptor(
+    const char* eventName,
+    VoidcordGatewayInterceptorFn callback,
+    void* userData) {
+    return Gateway::RegisterInterceptor(g_currentPluginId, eventName, callback, userData);
+}
+
 VoidcordHostApi MakeHostApi() {
     VoidcordHostApi api{};
     api.StructSize = sizeof(VoidcordHostApi);
@@ -278,6 +286,7 @@ VoidcordHostApi MakeHostApi() {
     api.GetPluginDataDir = &ApiGetPluginDataDir;
     api.HookFunction = &ApiHookFunction;
     api.RegisterHttpInterceptor = &ApiRegisterHttpInterceptor;
+    api.RegisterGatewayInterceptor = &ApiRegisterGatewayInterceptor;
     return api;
 }
 
@@ -367,6 +376,7 @@ bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
 
     if (!ok) {
         Http::UnregisterByOwner(id);
+        Gateway::UnregisterByOwner(id);
         if (g_image != nullptr) {
             Patch::RestoreByOwner(*g_image, id);
         }
@@ -407,6 +417,7 @@ void UnloadSinglePlugin(const std::string& stem) {
     }
 
     Http::UnregisterByOwner(plugin.Id);
+    Gateway::UnregisterByOwner(plugin.Id);
     if (g_image != nullptr) {
         Patch::RestoreByOwner(*g_image, plugin.Id);
     }

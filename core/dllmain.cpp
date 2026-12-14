@@ -1,6 +1,7 @@
 #include <Windows.h>
 
 #include "cache.hpp"
+#include "gateway.hpp"
 #include "http.hpp"
 #include "log.hpp"
 #include "pe.hpp"
@@ -31,6 +32,7 @@ VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
     g_cache.Load(g_self, *g_image);
 
     voidcord::Http::Install(*g_image, g_cache);
+    voidcord::Gateway::Install(*g_image);
     voidcord::Plugins::LoadAll(g_self, *g_image, g_cache);
 
     g_cache.Save();

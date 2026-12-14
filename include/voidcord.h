@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define VOIDCORD_API_MAJOR 1u
-#define VOIDCORD_API_MINOR 3u
+#define VOIDCORD_API_MINOR 4u
 
 #if defined(_WIN32)
 #define VOIDCORD_PLUGIN_EXPORT __declspec(dllexport)
@@ -127,11 +127,27 @@ typedef struct VoidcordHttpRequest {
 
 typedef VoidcordHttpVerdict (*VoidcordHttpInterceptorFn)(const VoidcordHttpRequest* request, void* userData);
 
+typedef enum VoidcordGatewayVerdict {
+    VOIDCORD_GATEWAY_KEEP = 0,
+    VOIDCORD_GATEWAY_DROP = 1
+} VoidcordGatewayVerdict;
+
+typedef struct VoidcordGatewayEvent {
+    uint32_t StructSize;
+    const char* Name;
+    size_t NameLen;
+    const char* Json;
+    size_t JsonLen;
+} VoidcordGatewayEvent;
+
+typedef VoidcordGatewayVerdict (*VoidcordGatewayInterceptorFn)(const VoidcordGatewayEvent* event, void* userData);
+
 typedef bool (*VoidcordResolveRvaFn)(const char* key, uint32_t version, VoidcordLocateRvaFn locate, void* userData, uint32_t* outRva);
 typedef bool (*VoidcordWriteCodeFn)(uint32_t rva, const uint8_t* bytes, size_t len);
 typedef size_t (*VoidcordGetPluginDataDirFn)(const char* pluginName, wchar_t* outBuf, size_t outBufChars);
 typedef bool (*VoidcordHookFunctionFn)(uint32_t rva, void* detour, void** outOriginal);
 typedef bool (*VoidcordRegisterHttpInterceptorFn)(VoidcordHttpInterceptorFn callback, void* userData);
+typedef bool (*VoidcordRegisterGatewayInterceptorFn)(const char* eventName, VoidcordGatewayInterceptorFn callback, void* userData);
 
 struct VoidcordHostApi {
     uint32_t StructSize;
@@ -159,6 +175,7 @@ struct VoidcordHostApi {
     VoidcordGetPluginDataDirFn GetPluginDataDir;
     VoidcordHookFunctionFn HookFunction;
     VoidcordRegisterHttpInterceptorFn RegisterHttpInterceptor;
+    VoidcordRegisterGatewayInterceptorFn RegisterGatewayInterceptor;
 };
 
 #ifdef __cplusplus

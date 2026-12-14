@@ -41,6 +41,7 @@
     <ClCompile Include="cache.cpp" />
     <ClCompile Include="disasm.cpp" />
     <ClCompile Include="dllmain.cpp" />
+    <ClCompile Include="gateway.cpp" />
     <ClCompile Include="hook.cpp" />
     <ClCompile Include="http.cpp" />
     <ClCompile Include="log.cpp" />
@@ -53,6 +54,7 @@
     <ClInclude Include="..\third_party\zydis\Zydis.h" />
     <ClInclude Include="cache.hpp" />
     <ClInclude Include="disasm.hpp" />
+    <ClInclude Include="gateway.hpp" />
     <ClInclude Include="hook.hpp" />
     <ClInclude Include="http.hpp" />
     <ClInclude Include="log.hpp" />

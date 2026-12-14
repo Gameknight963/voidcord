@@ -19,6 +19,13 @@ struct HttpRequestView {
 
 using HttpInterceptorFn = VoidcordHttpVerdict (*)(const HttpRequestView& request);
 
+struct GatewayEventView {
+    std::string_view Name;
+    std::string_view Json;
+};
+
+using GatewayInterceptorFn = VoidcordGatewayVerdict (*)(const GatewayEventView& event);
+
 class HostApi {
 public:
     explicit HostApi(const VoidcordHostApi* raw) noexcept : raw_(raw) {}
@@ -180,6 +187,23 @@ public:
             }
         };
         return raw_->RegisterHttpInterceptor(&Trampoline::Call, reinterpret_cast<void*>(callback));
+    }
+
+    [[nodiscard]] bool RegisterGatewayInterceptor(
+        const char* eventName,
+        GatewayInterceptorFn callback) const noexcept {
+        struct Trampoline {
+            static VoidcordGatewayVerdict Call(const VoidcordGatewayEvent* ev, void* userData) {
+                GatewayInterceptorFn fn = reinterpret_cast<GatewayInterceptorFn>(userData);
+                const GatewayEventView view{
+                    .Name = std::string_view(ev->Name, ev->NameLen),
+                    .Json = std::string_view(ev->Json, ev->JsonLen),
+                };
+                return fn(view);
+            }
+        };
+        return raw_->RegisterGatewayInterceptor(
+            eventName, &Trampoline::Call, reinterpret_cast<void*>(callback));
     }
 
     [[nodiscard]] std::filesystem::path GetPluginDataDir(const char* pluginName) const {
