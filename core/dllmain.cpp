@@ -24,6 +24,7 @@ VOID CALLBACK ApcInit(ULONG_PTR /*param*/) {
         image->Functions().size());
 
     voidcord::Gate::Open(*image);
+    voidcord::Gate::CloseEnforced(*image);
 }
 
 } // namespace
