@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace voidcord::Plugins {
@@ -261,6 +263,52 @@ VoidcordHostApi MakeHostApi() {
     return api;
 }
 
+std::unordered_map<std::string, bool> LoadPluginEnabledMap(const fs::path& rootDir) {
+    std::unordered_map<std::string, bool> enabled;
+    std::ifstream in(rootDir / L"plugins.cfg");
+    if (!in.is_open()) {
+        return enabled;
+    }
+
+    std::string line;
+    while (std::getline(in, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty() || line[0] == '#') {
+            continue;
+        }
+        const std::size_t eq = line.find('=');
+        if (eq == std::string::npos || eq == 0) {
+            continue;
+        }
+        const std::string key = line.substr(0, eq);
+        const std::string val = line.substr(eq + 1);
+        enabled[key] = (val != "0" && val != "false");
+    }
+    return enabled;
+}
+
+void SavePluginEnabledMap(
+    const fs::path& rootDir,
+    const std::unordered_map<std::string, bool>& enabledMap) {
+    std::ofstream out(rootDir / L"plugins.cfg", std::ios::out | std::ios::trunc);
+    if (!out.is_open()) {
+        Log::Write("plugins: failed to write plugins.cfg");
+        return;
+    }
+
+    std::vector<std::pair<std::string, bool>> sorted(enabledMap.begin(), enabledMap.end());
+    std::sort(sorted.begin(), sorted.end(),
+        [](const std::pair<std::string, bool>& a, const std::pair<std::string, bool>& b) {
+            return a.first < b.first;
+        });
+
+    for (const std::pair<std::string, bool>& item : sorted) {
+        out << item.first << '=' << (item.second ? '1' : '0') << '\n';
+    }
+}
+
 } // namespace
 
 void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
@@ -281,6 +329,8 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
         return;
     }
 
+    std::unordered_map<std::string, bool> enabledMap = LoadPluginEnabledMap(g_rootDir);
+    bool configDirty = !fs::exists(g_rootDir / L"plugins.cfg", ec);
     static const VoidcordHostApi hostApi = MakeHostApi();
 
     std::vector<fs::path> dlls;
@@ -293,6 +343,16 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
 
     for (const fs::path& dllPath : dlls) {
         const std::string name = dllPath.filename().string();
+        const std::string stem = dllPath.stem().string();
+        const std::unordered_map<std::string, bool>::const_iterator it = enabledMap.find(stem);
+        if (it == enabledMap.end()) {
+            enabledMap.emplace(stem, true);
+            configDirty = true;
+        } else if (!it->second) {
+            Log::Writef("plugins: %s -> disabled", name.c_str());
+            continue;
+        }
+
         const HMODULE mod = LoadLibraryW(dllPath.c_str());
         if (mod == nullptr) {
             Log::Writef("plugins: failed to load %s (err=%lu)", name.c_str(), GetLastError());
@@ -309,6 +369,10 @@ void LoadAll(HMODULE selfModule, const Pe::Image& image, Cache& cache) {
 
         const bool ok = initFn(&hostApi);
         Log::Writef("plugins: %s -> %s", name.c_str(), ok ? "loaded" : "failed");
+    }
+
+    if (configDirty) {
+        SavePluginEnabledMap(g_rootDir, enabledMap);
     }
 }
 
