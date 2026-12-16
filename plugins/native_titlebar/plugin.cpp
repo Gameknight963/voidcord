@@ -1,6 +1,8 @@
 #include "../../include/voidcord.hpp"
 
+#define NOMINMAX
 #include <Windows.h>
+#include "caption.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -9,6 +11,7 @@
 #include <string>
 #include <unordered_set>
 #include <vector>
+#include "actions.hpp"
 
 namespace {
 
@@ -17,15 +20,29 @@ using TitleBarHeightFn = float (*)(void* window, void* cx);
 using AppTitleBarRenderFn = void* (*)(void* outElem, void* self, std::uint32_t flags, void* window, void* cx);
 using EmptyStatefulDivFn = void* (*)(void* outElem, const char* idPtr, std::size_t idLen);
 
+const VoidcordHostApi* g_rawApi = nullptr;
+constexpr const char* kButtonKeys[] = { "back", "forward", "inbox", "help" };
+
+unsigned ButtonMask() {
+    const voidcord::Sdk::HostApi api(g_rawApi);
+    unsigned mask = 0;
+    for (int i = 0; i < buttonCount; ++i) {
+        if (api.GetSettingBool("native_titlebar", kButtonKeys[i], false)) mask |= 1u << i;
+    }
+    return mask;
+}
+
 constexpr const char* kModeHideStrip = "Hide entire strip";
 constexpr const char* kModeHideControls = "Hide window controls only";
 constexpr const char* kModeKeep = "Keep Discord titlebar";
 
-const VoidcordHostApi* g_rawApi = nullptr;
+
 WindowControlsFn g_origWindowControls = nullptr;
 TitleBarHeightFn g_origTitleBarHeight = nullptr;
 AppTitleBarRenderFn g_origAppTitleBarRender = nullptr;
 EmptyStatefulDivFn g_emptyStatefulDiv = nullptr;
+std::atomic<HWND> g_mainWindow{};
+const UINT g_refresh = RegisterWindowMessageW(L"Voidcord.NativeTitlebar.Refresh");
 std::atomic<WNDPROC> g_origWndProc{ nullptr };
 
 enum class TitleBarMode {
@@ -58,14 +75,30 @@ void* WindowControlsDetour(void* outOpt, void* window, void* cx) {
 }
 
 float TitleBarHeightDetour(void* window, void* cx) {
-    if (CurrentMode() == TitleBarMode::HideStrip) {
+    const auto mode = CurrentMode();
+    if (mode == TitleBarMode::HideStrip) {
         return 0.0f;
     }
     return g_origTitleBarHeight(window, cx);
 }
 
 void* AppTitleBarRenderDetour(void* outElem, void* self, std::uint32_t flags, void* window, void* cx) {
-    if (g_emptyStatefulDiv != nullptr && CurrentMode() == TitleBarMode::HideStrip) {
+    const auto mode = CurrentMode();
+    static std::atomic<unsigned> showing{ 0 };
+    const unsigned mask = ButtonMask();
+    if (g_pending != Button::None) {
+        const auto index = static_cast<size_t>(g_pending);
+        g_pending = Button::None;
+        if ((mask & (1u << index)) && g_actions.dispatch) {
+            void* app = *static_cast<void**>(cx);
+            g_actions.dispatch(window, 1, g_actions.tables[index], app);
+            voidcord::Sdk::HostApi(g_rawApi).Log(std::string("native-titlebar: dispatched ") + std::string(Actions::names[index]));
+        }
+    }
+    if (showing.exchange(mask) != mask) {
+        if (HWND hwnd = g_mainWindow.load()) PostMessageW(hwnd, g_refresh, 0, 0);
+    }
+    if (g_emptyStatefulDiv != nullptr && mode == TitleBarMode::HideStrip) {
         static constexpr char kTitleBarId[] = "title-bar";
         return g_emptyStatefulDiv(outElem, kTitleBarId, sizeof(kTitleBarId) - 1);
     }
@@ -255,16 +288,125 @@ std::optional<std::uint32_t> LocateAppTitleBar(const voidcord::Sdk::HostApi& api
     return std::nullopt;
 }
 
-LRESULT CALLBACK NativeTitlebarWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (msg == WM_NCCALCSIZE || msg == WM_NCHITTEST || msg == WM_NCACTIVATE || msg == WM_NCPAINT) {
-        return DefWindowProcW(hwnd, msg, wParam, lParam);
-    }
+using OpenInboxFn = void (*)(void*, float, float, void*, void*);
+using UiScaleFn = float (*)();
+OpenInboxFn g_openInbox = nullptr;
+UiScaleFn g_uiScale = nullptr;
+float g_inboxGap = 0;
 
-    const WNDPROC orig = g_origWndProc.load(std::memory_order_relaxed);
-    if (orig != nullptr) {
-        return CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+void OpenInboxDetour(void* workspace, float right, float top, void* window, void* cx) {
+    // Without the GPUI button Phoenix falls back to a position below the
+    // channel header. The native caption ends at the client origin.
+    const auto mode = CurrentMode();
+    if (mode == TitleBarMode::HideStrip) {
+        top = g_uiScale() * g_inboxGap;
     }
-    return DefWindowProcW(hwnd, msg, wParam, lParam);
+    g_openInbox(workspace, right, top, window, cx);
+}
+
+// The Inbox opener passes two scalar coordinates and then registers the
+// title-bar-inbox anchor. Recover the normal gap from that helper's scale
+// call and scalar multiply, so zoom follows Phoenix's own layout.
+bool ResolveInboxGap(const voidcord::Sdk::HostApi& api, uint32_t opener) {
+    const auto fn = api.FindFunctionExact(opener);
+    if (!fn) return false;
+    const auto anchors = api.FindData("title-bar-inbox");
+    const auto inbox = api.FindData("inbox");
+    bool foundInbox = false;
+    for (const auto& op : api.DecodeRange(fn->BeginRva, fn->EndRva)) {
+        if (!op.HasTarget) continue;
+        if (op.Kind == VOIDCORD_OP_LEA && std::find(inbox.begin(), inbox.end(), op.TargetRva) != inbox.end())
+            foundInbox = true;
+        if (!foundInbox || op.Kind != VOIDCORD_OP_CALL) continue;
+        const auto helper = api.FindFunctionExact(op.TargetRva);
+        if (!helper) continue;
+        const auto code = api.DecodeRange(helper->BeginRva, helper->EndRva);
+        bool anchor = false;
+        for (size_t i = 0; i + 1 < code.size(); ++i) {
+            const auto& insn = code[i];
+            if (insn.Kind == VOIDCORD_OP_LEA && insn.HasTarget &&
+                std::find(anchors.begin(), anchors.end(), insn.TargetRva) != anchors.end()) anchor = true;
+            const auto& mul = code[i + 1];
+            if (!anchor || insn.Kind != VOIDCORD_OP_CALL || !insn.HasTarget ||
+                !api.IsExecutableRva(insn.TargetRva) || !mul.HasTarget || mul.Length != 8 ||
+                memcmp(api.Ptr(mul.Rva), "\xf3\x0f\x59\x05", 4) != 0 || api.IsExecutableRva(mul.TargetRva)) continue;
+            float gap;
+            memcpy(&gap, api.Ptr(mul.TargetRva), sizeof(gap));
+            if (!(gap > 0 && gap < 32)) return false;
+            g_inboxGap = gap;
+            g_uiScale = reinterpret_cast<UiScaleFn>(api.Ptr(insn.TargetRva));
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<uint32_t> LocateInboxOpener(const voidcord::Sdk::HostApi& api) {
+    const auto hits = api.FindData("inbox");
+    const std::unordered_set<uint32_t> ids(hits.begin(), hits.end());
+    for (size_t s = 0; s < g_rawApi->GetSectionCount(); ++s) {
+        VoidcordSection sec{};
+        if (!g_rawApi->GetSection(s, &sec) || !sec.Executable || sec.Size < 7) continue;
+        const auto data = api.Ptr(sec.Rva);
+        for (uint32_t i = 0; i <= sec.Size - 7; ++i) {
+            const auto p = data + i;
+            if (*p != 0x48 || p[1] != 0x8d || p[2] != 0x15) continue;
+            int32_t disp;
+            memcpy(&disp, p + 3, sizeof(disp));
+            if (!ids.contains(sec.Rva + i + 7 + disp)) continue;
+            const auto fn = api.FindFunction(sec.Rva + i);
+            if (!fn) continue;
+            const auto code = api.DecodeRange(fn->BeginRva, fn->EndRva);
+            bool first = false, second = false;
+            for (const auto& op : code) {
+                if (op.Kind == VOIDCORD_OP_CALL) break;
+                if (op.Length != 3) continue;
+                first |= memcmp(api.Ptr(op.Rva), "\x0f\x28\xf9", 3) == 0;
+                second |= memcmp(api.Ptr(op.Rva), "\x0f\x28\xf2", 3) == 0;
+            }
+            if (first && second && ResolveInboxGap(api, fn->BeginRva)) return fn->BeginRva;
+        }
+    }
+    return std::nullopt;
+}
+
+LRESULT CALLBACK NativeTitlebarWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    static thread_local Caption caption;
+    if (!IsRectEmpty(&caption.bounds) && caption.Input(hwnd, msg, lParam)) return 0;
+
+    const bool refresh = g_refresh && msg == g_refresh;
+    const bool frame = msg == WM_NCCALCSIZE || msg == WM_NCHITTEST ||
+        msg == WM_NCACTIVATE || msg == WM_NCPAINT;
+    const WNDPROC orig = g_origWndProc.load();
+    const LRESULT result = refresh ? 0 : (frame || !orig)
+        ? DefWindowProcW(hwnd, msg, wParam, lParam)
+        : CallWindowProcW(orig, hwnd, msg, wParam, lParam);
+
+    if (msg == WM_NCHITTEST && !IsRectEmpty(&caption.bounds) &&
+        (result == HTCAPTION || result == HTSYSMENU)) {
+        return PtInRect(&caption.iconRect, caption.LocalPoint(hwnd, lParam, false)) ? HTSYSMENU : HTCAPTION;
+    }
+    if (msg == WM_NCDESTROY) {
+        g_mainWindow.store(nullptr);
+        caption = {};
+    } else if (!caption.painting && (refresh || msg == WM_NCPAINT || msg == WM_NCACTIVATE ||
+        msg == WM_SETTEXT || msg == WM_SETICON || msg == WM_THEMECHANGED || msg == WM_SETTINGCHANGE ||
+        msg == WM_WINDOWPOSCHANGED || msg == WM_EXITSIZEMOVE || msg == WM_DPICHANGED)) {
+        const unsigned mask = ButtonMask();
+        if (mask != caption.mask) {
+            caption.Reset(hwnd);
+            caption.Configure(mask);
+        }
+        if (mask) {
+            caption.Paint(hwnd, caption.Layout(hwnd));
+        } else if (caption.overlay) {
+            caption.Reset(hwnd);
+            caption.painting = true;
+            caption.DestroyOverlay(hwnd);
+            caption.painting = false;
+        }
+    }
+    return result;
 }
 
 BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM) {
@@ -292,7 +434,8 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM) {
         return TRUE;
     }
 
-    g_origWndProc.store(origProc, std::memory_order_relaxed);
+    g_origWndProc.store(origProc);
+    g_mainWindow.store(hwnd);
 
     const LONG_PTR newStyle = style | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
     if (newStyle != style) {
@@ -339,7 +482,10 @@ extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostAp
     }
 
     g_rawApi = rawApi;
+    api.Log(g_actions.Resolve(rawApi) ? "native-titlebar: resolved GPUI actions" : "native-titlebar: missing GPUI actions");
 
+    const auto previous = api.GetSettingString("native_titlebar", "mode", "");
+    const bool legacyButtons = previous == "Show buttons in native titlebar";
     static constexpr const char* kChoices[] = {
         kModeHideStrip,
         kModeHideControls,
@@ -349,9 +495,25 @@ extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostAp
         "native_titlebar",
         "mode",
         "Discord titlebar",
-        "Controls whether Discord's custom titlebar strip or duplicate window buttons are hidden",
+        "Choose which parts of Discord's own titlebar to keep.",
         kModeHideStrip,
         kChoices);
+    constexpr const char* labels[] = { "Back", "Forward", "Inbox", "Help" };
+    constexpr const char* descriptions[] = {
+        "Show Back in the Windows titlebar.",
+        "Show Forward in the Windows titlebar.",
+        "Show Inbox in the Windows titlebar.",
+        "Show the Discord Support link in the Windows titlebar."
+    };
+    for (int i = 0; i < buttonCount; ++i) {
+        // Preserve existing installations that opted out of native buttons.
+        if (!previous.empty() && !legacyButtons &&
+            api.GetSettingString("native_titlebar", kButtonKeys[i], "").empty()) {
+            api.SetSetting("native_titlebar", kButtonKeys[i], "0");
+        }
+        api.DefineBool("native_titlebar", kButtonKeys[i], labels[i], descriptions[i], true);
+    }
+    if (legacyButtons) api.SetSetting("native_titlebar", "mode", kModeHideStrip);
 
     const std::optional<std::uint32_t> controlsRva = api.ResolveRva("titlebar.window_controls", 1, [&api]() {
         return LocateWindowControls(api);
@@ -382,6 +544,14 @@ extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostAp
                 api.Log("native-titlebar: hooked AppTitleBar::render");
             }
         }
+    }
+
+    const auto opener = api.ResolveRva("titlebar.inbox_opener", 1, [&api] { return LocateInboxOpener(api); });
+    if (opener && (g_uiScale || ResolveInboxGap(api, *opener)) &&
+        api.HookFunction(*opener, &OpenInboxDetour, &g_openInbox)) {
+        api.Log("native-titlebar: hooked Inbox placement");
+    } else {
+        api.Log("native-titlebar: retaining default Inbox placement");
     }
 
     const HANDLE thread = CreateThread(nullptr, 0, &AttachMainWindowThreadProc, nullptr, 0, nullptr);
