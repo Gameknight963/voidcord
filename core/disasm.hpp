@@ -21,6 +21,7 @@ enum class OpKind : std::uint8_t {
     Xor,
     Ret,
     Nop,
+    Jmp,
 };
 
 struct DecodedInsn {

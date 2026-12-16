@@ -30,7 +30,8 @@ typedef enum VoidcordOpKind {
     VOIDCORD_OP_POP   = 8,
     VOIDCORD_OP_XOR   = 9,
     VOIDCORD_OP_RET   = 10,
-    VOIDCORD_OP_NOP   = 11
+    VOIDCORD_OP_NOP   = 11,
+    VOIDCORD_OP_JMP   = 12
 } VoidcordOpKind;
 
 typedef enum VoidcordInsnFlags {

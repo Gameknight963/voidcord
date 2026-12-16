@@ -19,6 +19,7 @@ OpKind MapMnemonic(ZydisMnemonic mnemonic) {
         case ZYDIS_MNEMONIC_XOR:  return OpKind::Xor;
         case ZYDIS_MNEMONIC_RET:  return OpKind::Ret;
         case ZYDIS_MNEMONIC_NOP:  return OpKind::Nop;
+        case ZYDIS_MNEMONIC_JMP:  return OpKind::Jmp;
         default:                  return OpKind::Other;
     }
 }
@@ -48,13 +49,15 @@ DecodedInsn Translate(
             out.DstIsRcx = (op0.reg.value == ZYDIS_REGISTER_RCX);
             out.DstIsRsp = (op0.reg.value == ZYDIS_REGISTER_RSP);
         } else if (op0.type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
-                   out.Kind == OpKind::Call &&
+                   (out.Kind == OpKind::Call || out.Kind == OpKind::Jmp) &&
                    op0.imm.is_relative) {
             ZyanU64 target = 0;
             if (ZYAN_SUCCESS(ZydisCalcAbsoluteAddress(&insn, &op0, rva, &target)) &&
                 target <= 0xFFFFFFFFULL) {
                 out.TargetRva = static_cast<std::uint32_t>(target);
             }
+        } else if (op0.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && !op0.imm.is_relative) {
+            out.Immediate = op0.imm.value.u;
         } else if (op0.type == ZYDIS_OPERAND_TYPE_MEMORY) {
             out.SrcIsMemRax = (op0.mem.base == ZYDIS_REGISTER_RAX && op0.mem.index == ZYDIS_REGISTER_NONE);
             out.SrcIsMemRcx = (op0.mem.base == ZYDIS_REGISTER_RCX && op0.mem.index == ZYDIS_REGISTER_NONE);
