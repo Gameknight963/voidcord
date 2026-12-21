@@ -57,6 +57,7 @@ struct WindowState {
     HWND hwnd;
     Effect effect;
     bool fallback = false;
+    bool frameExtended = false;
 };
 
 SetAttribute setAttribute;
@@ -77,7 +78,8 @@ bool DefineSettings() {
            api.DefineRgba(plugin, "gradientColor", "Gradient color", "", "#00000000", accent) &&
            api.DefineInt(plugin, "animationId", "Animation ID", "", 0, INT32_MIN, INT32_MAX, accent) &&
            api.DefineEnum(plugin, "backdrop", "System backdrop", "", "DWMSBT_MAINWINDOW", backdrops,
-                          {"method", "DwmSetWindowAttribute"});
+                          {"method", "DwmSetWindowAttribute"}) &&
+           api.DefineBool(plugin, "extendFrame", "Extend frame into client area", "", false);
 }
 
 template<typename T>
@@ -179,8 +181,9 @@ void AccentHook(HWND hwnd, int state) {
 }
 
 void ClearPrevious(const WindowState& previous) {
-    const auto& [hwnd, old, fallback] = previous;
-    if (fallback) {
+    const auto hwnd = previous.hwnd;
+    const auto& old = previous.effect;
+    if (previous.fallback) {
         originalAccent(hwnd, 0);
     } else if (old.method == Method::Blur) {
         DWM_BLURBEHIND blur{};
@@ -259,16 +262,41 @@ void UpdateWindow(HWND hwnd, uintptr_t id) {
     }
 }
 
+bool ExtendFrame(HWND hwnd, bool enabled) {
+    const MARGINS margins = enabled ? MARGINS{-1} : MARGINS{};
+    const HRESULT result = DwmExtendFrameIntoClientArea(hwnd, &margins);
+    if (FAILED(result)) {
+        HostApi(host).Log(std::format("window-composition: DwmExtendFrameIntoClientArea returned HRESULT 0x{:08X}",
+                                      static_cast<uint32_t>(result)));
+        return false;
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+    return true;
+}
+
+void UpdateFrame(HWND hwnd, uintptr_t id, bool compositionChanged = false) {
+    const auto entry = windows.find(id);
+    if (entry == windows.end() || entry->second.hwnd != hwnd) return;
+    const bool enabled = HostApi(host).GetSettingBool(plugin, "extendFrame", false);
+    if (enabled == entry->second.frameExtended && !(compositionChanged && enabled)) return;
+    if (ExtendFrame(hwnd, enabled)) {
+        if (auto current = windows.find(id); current != windows.end()) current->second.frameExtended = enabled;
+    }
+}
+
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR) {
     if (msg == updateMessage) {
         UpdateWindow(hwnd, id);
+        UpdateFrame(hwnd, id);
         return 0;
     }
     if (msg == WM_NCDESTROY) {
         windows.erase(id);
         RemoveWindowSubclass(hwnd, WindowProc, id);
     }
-    return DefSubclassProc(hwnd, msg, w, l);
+    const auto result = DefSubclassProc(hwnd, msg, w, l);
+    if (msg == WM_DWMCOMPOSITIONCHANGED) UpdateFrame(hwnd, id, true);
+    return result;
 }
 
 void AppearanceHook(void* window, uint8_t requested) {
@@ -279,6 +307,7 @@ void AppearanceHook(void* window, uint8_t requested) {
         windows.erase(prior);
         RemoveWindowSubclass(old.hwnd, WindowProc, id);
         ClearPrevious(old);
+        if (old.frameExtended) ExtendFrame(old.hwnd, false);
     }
     // Leave explicitly styled windows (including transparent popups) alone.
     if (requested != 0 || !originalAccent) return originalAppearance(window, requested);
@@ -287,8 +316,9 @@ void AppearanceHook(void* window, uint8_t requested) {
     HWND hwnd = Prepare(window);
     if (!hwnd) return originalAppearance(window, requested);
     const bool applied = Apply(window, hwnd, effect);
+    const bool extended = HostApi(host).GetSettingBool(plugin, "extendFrame", false) && ExtendFrame(hwnd, true);
     if (SetWindowSubclass(hwnd, WindowProc, id, 0)) {
-        windows.emplace(id, WindowState{hwnd, effect, !applied});
+        windows.emplace(id, WindowState{hwnd, effect, !applied, extended});
     } else {
         host->LogWrite("window-composition: could not track window lifetime, updates disabled for this window");
     }
@@ -366,7 +396,14 @@ extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostAp
     setAttribute = reinterpret_cast<SetAttribute>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetWindowCompositionAttribute"));
     Effect initial{};
-    if (!DefineSettings() || !ReadSettings(api, initial)) {
+    if (!DefineSettings()) return false;
+    // The earlier standalone method used a transparent GPUI surface.
+    if (api.GetSettingString(plugin, "method") == "DwmExtendFrameIntoClientArea") {
+        if (!api.SetSetting(plugin, "extendFrame", "1") ||
+            !api.SetSetting(plugin, "appearance", "Transparent") ||
+            !api.SetSetting(plugin, "method", "GPUI")) return false;
+    }
+    if (!ReadSettings(api, initial)) {
         api.Log("window-composition: could not load the selected settings");
         return false;
     }
