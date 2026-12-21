@@ -10,7 +10,7 @@ extern "C" {
 #endif
 
 #define VOIDCORD_API_MAJOR 1u
-#define VOIDCORD_API_MINOR 5u
+#define VOIDCORD_API_MINOR 7u
 
 #if defined(_WIN32)
 #define VOIDCORD_PLUGIN_EXPORT __declspec(dllexport)
@@ -147,7 +147,10 @@ typedef enum VoidcordSettingType {
     VOIDCORD_SETTING_BOOL   = 1,
     VOIDCORD_SETTING_INT    = 2,
     VOIDCORD_SETTING_STRING = 3,
-    VOIDCORD_SETTING_CHOICE = 4
+    VOIDCORD_SETTING_CHOICE = 4,
+    VOIDCORD_SETTING_ENUM   = 5, /* Named choices or a decimal/hex uint32 */
+    VOIDCORD_SETTING_UINT32 = 6, /* Decimal or hexadecimal */
+    VOIDCORD_SETTING_RGBA   = 7  /* #RRGGBBAA or native 0xAABBGGRR */
 } VoidcordSettingType;
 
 typedef struct VoidcordSettingDef {
@@ -161,6 +164,9 @@ typedef struct VoidcordSettingDef {
     int64_t IntMax;
     const char* const* Choices;
     size_t ChoiceCount;
+    /* Optional in 1.6. Only display while the specified choice matches. */
+    const char* VisibleWhenKey;
+    const char* VisibleWhenValue;
 } VoidcordSettingDef;
 
 typedef bool (*VoidcordResolveRvaFn)(const char* key, uint32_t version, VoidcordLocateRvaFn locate, void* userData, uint32_t* outRva);
@@ -174,6 +180,11 @@ typedef bool (*VoidcordGetSettingBoolFn)(const char* pluginName, const char* key
 typedef int64_t (*VoidcordGetSettingIntFn)(const char* pluginName, const char* key, int64_t defaultVal);
 typedef size_t (*VoidcordGetSettingStringFn)(const char* pluginName, const char* key, char* outBuf, size_t outBufSize);
 typedef bool (*VoidcordSetSettingFn)(const char* pluginName, const char* key, const char* value);
+/* Register during plugin initialization. Called once per changed key after
+   committing the settings. May run on the watcher thread or the SetSetting
+   caller's thread. Read current values through GetSetting* and defer UI work. */
+typedef void (*VoidcordSettingChangedFn)(const char* key, void* userData);
+typedef bool (*VoidcordOnSettingChangedFn)(const char* pluginName, VoidcordSettingChangedFn callback, void* userData);
 
 struct VoidcordHostApi {
     uint32_t StructSize;
@@ -208,6 +219,7 @@ struct VoidcordHostApi {
     VoidcordGetSettingIntFn GetSettingInt;
     VoidcordGetSettingStringFn GetSettingString;
     VoidcordSetSettingFn SetSetting;
+    VoidcordOnSettingChangedFn OnSettingChanged;
 };
 
 #ifdef __cplusplus

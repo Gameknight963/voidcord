@@ -26,6 +26,12 @@ struct GatewayEventView {
 
 using GatewayInterceptorFn = VoidcordGatewayVerdict (*)(const GatewayEventView& event);
 
+// Match a choice from the same plugin. Empty means always visible.
+struct VisibleWhen {
+    const char* Key = nullptr;
+    const char* Value = nullptr;
+};
+
 class HostApi {
 public:
     explicit HostApi(const VoidcordHostApi* raw) noexcept : raw_(raw) {}
@@ -34,7 +40,7 @@ public:
         return raw_ != nullptr &&
                raw_->ApiMajor == VOIDCORD_API_MAJOR &&
                raw_->ApiMinor >= minMinor &&
-               raw_->StructSize >= sizeof(VoidcordHostApi);
+               raw_->StructSize >= (minMinor >= 7 ? sizeof(VoidcordHostApi) : offsetof(VoidcordHostApi, OnSettingChanged));
     }
 
     void Log(const char* message) const {
@@ -216,75 +222,47 @@ public:
     }
 
     bool DefineBool(
-        const char* pluginName,
-        const char* key,
-        const char* label,
-        const char* description,
-        bool defaultVal) const noexcept {
-        VoidcordSettingDef def{};
-        def.StructSize = sizeof(VoidcordSettingDef);
-        def.Type = VOIDCORD_SETTING_BOOL;
-        def.Key = key;
-        def.Label = label;
-        def.Description = description;
-        def.DefaultValue = defaultVal ? "1" : "0";
-        return raw_->DefineSetting(pluginName, &def);
+        const char* pluginName, const char* key, const char* label, const char* description,
+        bool defaultVal, VisibleWhen when = {}) const noexcept {
+        return Define(pluginName, VOIDCORD_SETTING_BOOL, key, label, description, defaultVal ? "1" : "0", when);
     }
 
     bool DefineInt(
-        const char* pluginName,
-        const char* key,
-        const char* label,
-        const char* description,
-        std::int64_t defaultVal,
-        std::int64_t minVal = 0,
-        std::int64_t maxVal = 0) const {
-        const std::string defStr = std::to_string(defaultVal);
-        VoidcordSettingDef def{};
-        def.StructSize = sizeof(VoidcordSettingDef);
-        def.Type = VOIDCORD_SETTING_INT;
-        def.Key = key;
-        def.Label = label;
-        def.Description = description;
-        def.DefaultValue = defStr.c_str();
-        def.IntMin = minVal;
-        def.IntMax = maxVal;
-        return raw_->DefineSetting(pluginName, &def);
+        const char* pluginName, const char* key, const char* label, const char* description,
+        std::int64_t defaultVal, std::int64_t minVal = 0, std::int64_t maxVal = 0,
+        VisibleWhen when = {}) const {
+        return Define(pluginName, VOIDCORD_SETTING_INT, key, label, description,
+                      std::to_string(defaultVal).c_str(), when, {}, minVal, maxVal);
     }
 
     bool DefineString(
-        const char* pluginName,
-        const char* key,
-        const char* label,
-        const char* description,
-        const char* defaultVal) const noexcept {
-        VoidcordSettingDef def{};
-        def.StructSize = sizeof(VoidcordSettingDef);
-        def.Type = VOIDCORD_SETTING_STRING;
-        def.Key = key;
-        def.Label = label;
-        def.Description = description;
-        def.DefaultValue = defaultVal;
-        return raw_->DefineSetting(pluginName, &def);
+        const char* pluginName, const char* key, const char* label, const char* description,
+        const char* defaultVal, VisibleWhen when = {}) const noexcept {
+        return Define(pluginName, VOIDCORD_SETTING_STRING, key, label, description, defaultVal, when);
     }
 
     bool DefineChoice(
-        const char* pluginName,
-        const char* key,
-        const char* label,
-        const char* description,
-        const char* defaultVal,
-        std::span<const char* const> choices) const noexcept {
-        VoidcordSettingDef def{};
-        def.StructSize = sizeof(VoidcordSettingDef);
-        def.Type = VOIDCORD_SETTING_CHOICE;
-        def.Key = key;
-        def.Label = label;
-        def.Description = description;
-        def.DefaultValue = defaultVal;
-        def.Choices = choices.data();
-        def.ChoiceCount = choices.size();
-        return raw_->DefineSetting(pluginName, &def);
+        const char* pluginName, const char* key, const char* label, const char* description,
+        const char* defaultVal, std::span<const char* const> choices, VisibleWhen when = {}) const noexcept {
+        return Define(pluginName, VOIDCORD_SETTING_CHOICE, key, label, description, defaultVal, when, choices);
+    }
+
+    bool DefineEnum(
+        const char* pluginName, const char* key, const char* label, const char* description,
+        const char* defaultVal, std::span<const char* const> choices, VisibleWhen when = {}) const noexcept {
+        return Define(pluginName, VOIDCORD_SETTING_ENUM, key, label, description, defaultVal, when, choices);
+    }
+
+    bool DefineUInt32(
+        const char* pluginName, const char* key, const char* label, const char* description,
+        const char* defaultVal, VisibleWhen when = {}) const noexcept {
+        return Define(pluginName, VOIDCORD_SETTING_UINT32, key, label, description, defaultVal, when);
+    }
+
+    bool DefineRgba(
+        const char* pluginName, const char* key, const char* label, const char* description,
+        const char* defaultVal, VisibleWhen when = {}) const noexcept {
+        return Define(pluginName, VOIDCORD_SETTING_RGBA, key, label, description, defaultVal, when);
     }
 
     [[nodiscard]] bool GetSettingBool(const char* pluginName, const char* key, bool defaultVal) const noexcept {
@@ -315,7 +293,31 @@ public:
         return raw_->SetSetting(pluginName, key, value);
     }
 
+    bool OnSettingChanged(const char* pluginName, VoidcordSettingChangedFn callback, void* userData = nullptr) const noexcept {
+        return IsCompatible(7) && raw_->OnSettingChanged(pluginName, callback, userData);
+    }
+
 private:
+    bool Define(
+        const char* pluginName, VoidcordSettingType type, const char* key, const char* label,
+        const char* description, const char* defaultVal, VisibleWhen when,
+        std::span<const char* const> choices = {}, std::int64_t minVal = 0, std::int64_t maxVal = 0) const noexcept {
+        VoidcordSettingDef def{};
+        def.StructSize = sizeof(def);
+        def.Type = type;
+        def.Key = key;
+        def.Label = label;
+        def.Description = description;
+        def.DefaultValue = defaultVal;
+        def.IntMin = minVal;
+        def.IntMax = maxVal;
+        def.Choices = choices.data();
+        def.ChoiceCount = choices.size();
+        def.VisibleWhenKey = when.Key;
+        def.VisibleWhenValue = when.Value;
+        return raw_->DefineSetting(pluginName, &def);
+    }
+
     const VoidcordHostApi* raw_ = nullptr;
 };
 

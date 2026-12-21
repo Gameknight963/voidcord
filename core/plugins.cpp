@@ -297,6 +297,10 @@ bool ApiSetSetting(const char* pluginName, const char* key, const char* value) {
     return Settings::Set(pluginName, key, value);
 }
 
+bool ApiOnSettingChanged(const char* pluginName, VoidcordSettingChangedFn callback, void* userData) {
+    return Settings::Subscribe(g_currentPluginId, pluginName, callback, userData);
+}
+
 VoidcordHostApi MakeHostApi() {
     VoidcordHostApi api{};
     api.StructSize = sizeof(VoidcordHostApi);
@@ -326,6 +330,7 @@ VoidcordHostApi MakeHostApi() {
     api.GetSettingInt = &ApiGetSettingInt;
     api.GetSettingString = &ApiGetSettingString;
     api.SetSetting = &ApiSetSetting;
+    api.OnSettingChanged = &ApiOnSettingChanged;
     return api;
 }
 
@@ -468,6 +473,7 @@ bool LoadSinglePlugin(const fs::path& dllPath, bool hot) {
     g_currentPluginId = 0;
 
     if (!ok) {
+        Settings::UnregisterByOwner(id);
         Http::UnregisterByOwner(id);
         Gateway::UnregisterByOwner(id);
         if (g_image != nullptr) {
@@ -506,6 +512,7 @@ void UnloadSinglePlugin(const std::string& stem) {
         return;
     }
 
+    Settings::UnregisterByOwner(plugin.Id);
     const VoidcordPluginShutdownFn shutdownFn =
         reinterpret_cast<VoidcordPluginShutdownFn>(GetProcAddress(plugin.Module, "voidcord_plugin_shutdown"));
     if (shutdownFn != nullptr) {

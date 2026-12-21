@@ -29,6 +29,8 @@ struct SettingSchema {
     std::int64_t IntMin = 0;
     std::int64_t IntMax = 0;
     std::vector<std::string> Choices;
+    std::string VisibleWhenKey;
+    std::string VisibleWhenValue;
 };
 
 struct PluginSettingsStore {
@@ -41,6 +43,24 @@ std::mutex g_mutex;
 fs::path g_rootDir;
 std::unordered_map<std::string, PluginSettingsStore> g_stores;
 
+struct Subscription {
+    std::uint32_t owner;
+    std::string plugin;
+    VoidcordSettingChangedFn callback;
+    void* userData;
+};
+// Unloading waits for callbacks in progress. A callback may read settings
+// or change another key without holding the store lock.
+std::recursive_mutex g_callbackMutex;
+std::vector<Subscription> g_subscriptions;
+
+void Notify(const std::string& plugin, const std::string& key) {
+    std::lock_guard lock(g_callbackMutex);
+    for (const auto& sub : g_subscriptions) {
+        if (sub.plugin == plugin) sub.callback(key.c_str(), sub.userData);
+    }
+}
+
 std::atomic<bool> g_watcherStop{ false };
 HANDLE g_watcherThread = nullptr;
 
@@ -50,6 +70,9 @@ const char* SettingTypeToString(VoidcordSettingType type) {
     case VOIDCORD_SETTING_INT:    return "int";
     case VOIDCORD_SETTING_STRING: return "string";
     case VOIDCORD_SETTING_CHOICE: return "choice";
+    case VOIDCORD_SETTING_ENUM:   return "enum";
+    case VOIDCORD_SETTING_UINT32: return "uint32";
+    case VOIDCORD_SETTING_RGBA:   return "rgba";
     default:                      return "string";
     }
 }
@@ -58,15 +81,15 @@ fs::path PluginDataDirLocked(const std::string& pluginName) {
     return g_rootDir / L"data" / pluginName;
 }
 
-void LoadValuesFromDiskLocked(const std::string& pluginName, PluginSettingsStore& store) {
-    store.Values.clear();
+bool LoadValuesFromDiskLocked(const std::string& pluginName, PluginSettingsStore& store) {
     const fs::path cfgPath = PluginDataDirLocked(pluginName) / L"settings.cfg";
     std::ifstream in(cfgPath);
     if (!in.is_open()) {
         store.Loaded = true;
-        return;
+        return false;
     }
 
+    decltype(store.Values) values;
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') {
@@ -81,9 +104,13 @@ void LoadValuesFromDiskLocked(const std::string& pluginName, PluginSettingsStore
         }
         const std::string key = line.substr(0, eq);
         const std::string val = line.substr(eq + 1);
-        store.Values[key] = val;
+        values[key] = val;
     }
+    if (in.bad()) return false;
+    for (const auto& def : store.Schema) values.try_emplace(def.Key, def.DefaultValue);
+    store.Values = std::move(values);
     store.Loaded = true;
+    return true;
 }
 
 bool SaveValuesToDiskLocked(const std::string& pluginName, const PluginSettingsStore& store) {
@@ -149,11 +176,14 @@ void SaveSchemaToDiskLocked(const std::string& pluginName, const PluginSettingsS
                 out << "setting." << s.Key << ".description=" << s.Description << '\n';
             }
             out << "setting." << s.Key << ".default=" << s.DefaultValue << '\n';
+            if (!s.VisibleWhenKey.empty()) {
+                out << "setting." << s.Key << ".visibleWhen=" << s.VisibleWhenKey << '=' << s.VisibleWhenValue << '\n';
+            }
             if (s.Type == VOIDCORD_SETTING_INT && (s.IntMin != 0 || s.IntMax != 0)) {
                 out << "setting." << s.Key << ".min=" << s.IntMin << '\n';
                 out << "setting." << s.Key << ".max=" << s.IntMax << '\n';
             }
-            if (s.Type == VOIDCORD_SETTING_CHOICE && !s.Choices.empty()) {
+            if ((s.Type == VOIDCORD_SETTING_CHOICE || s.Type == VOIDCORD_SETTING_ENUM) && !s.Choices.empty()) {
                 out << "setting." << s.Key << ".choices=";
                 for (std::size_t c = 0; c < s.Choices.size(); ++c) {
                     if (c > 0) {
@@ -170,13 +200,23 @@ void SaveSchemaToDiskLocked(const std::string& pluginName, const PluginSettingsS
 }
 
 void ReloadPluginFromDisk(const std::string& pluginName) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const std::unordered_map<std::string, PluginSettingsStore>::iterator it = g_stores.find(pluginName);
-    if (it == g_stores.end()) {
-        return;
+    std::vector<std::string> changed;
+    {
+        std::lock_guard lock(g_mutex);
+        const auto it = g_stores.find(pluginName);
+        if (it == g_stores.end()) return;
+        const auto previous = it->second.Values;
+        if (!LoadValuesFromDiskLocked(pluginName, it->second)) return;
+        const auto& current = it->second.Values;
+        for (const auto& [key, value] : current) {
+            const auto old = previous.find(key);
+            if (old == previous.end() || old->second != value) changed.push_back(key);
+        }
+        for (const auto& [key, value] : previous) {
+            if (!current.contains(key)) changed.push_back(key);
+        }
     }
-    LoadValuesFromDiskLocked(pluginName, it->second);
-    Log::Writef("settings: reloaded data\\%s\\settings.cfg", pluginName.c_str());
+    for (const auto& key : changed) Notify(pluginName, key);
 }
 
 DWORD WINAPI SettingsWatcherProc(LPVOID) {
@@ -243,7 +283,7 @@ DWORD WINAPI SettingsWatcherProc(LPVOID) {
         }
 
         if (!pluginsToReload.empty()) {
-            Sleep(100);
+            Sleep(25);
             for (const std::string& pluginName : pluginsToReload) {
                 ReloadPluginFromDisk(pluginName);
             }
@@ -276,7 +316,7 @@ void StopWatcher() {
 bool Define(const char* pluginName, const VoidcordSettingDef& def) {
     if (pluginName == nullptr || pluginName[0] == '\0' ||
         def.Key == nullptr || def.Key[0] == '\0' ||
-        def.StructSize < sizeof(VoidcordSettingDef)) {
+        def.StructSize < offsetof(VoidcordSettingDef, VisibleWhenKey)) {
         return false;
     }
 
@@ -295,6 +335,10 @@ bool Define(const char* pluginName, const VoidcordSettingDef& def) {
     schema.DefaultValue = (def.DefaultValue != nullptr) ? def.DefaultValue : "";
     schema.IntMin = def.IntMin;
     schema.IntMax = def.IntMax;
+    if (def.StructSize >= sizeof(VoidcordSettingDef) && def.VisibleWhenKey && def.VisibleWhenValue) {
+        schema.VisibleWhenKey = def.VisibleWhenKey;
+        schema.VisibleWhenValue = def.VisibleWhenValue;
+    }
     if (def.Choices != nullptr && def.ChoiceCount > 0) {
         schema.Choices.reserve(def.ChoiceCount);
         for (std::size_t i = 0; i < def.ChoiceCount; ++i) {
@@ -402,15 +446,36 @@ bool Set(const char* pluginName, const char* key, const char* value) {
         return false;
     }
 
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::unique_lock lock(g_mutex);
     const std::string plugin(pluginName);
     PluginSettingsStore& store = g_stores[plugin];
     if (!store.Loaded) {
         LoadValuesFromDiskLocked(plugin, store);
     }
 
-    store.Values[key] = value;
-    return SaveValuesToDiskLocked(plugin, store);
+    auto [entry, added] = store.Values.try_emplace(key);
+    if (!added && entry->second == value) return true;
+    std::string previous = std::exchange(entry->second, value);
+    if (!SaveValuesToDiskLocked(plugin, store)) {
+        if (added) store.Values.erase(entry);
+        else entry->second = std::move(previous);
+        return false;
+    }
+    lock.unlock();
+    Notify(plugin, key);
+    return true;
+}
+
+bool Subscribe(std::uint32_t owner, const char* pluginName, VoidcordSettingChangedFn callback, void* userData) {
+    if (!owner || !pluginName || !*pluginName || !callback) return false;
+    std::lock_guard lock(g_callbackMutex);
+    g_subscriptions.push_back({owner, pluginName, callback, userData});
+    return true;
+}
+
+void UnregisterByOwner(std::uint32_t owner) {
+    std::lock_guard lock(g_callbackMutex);
+    std::erase_if(g_subscriptions, [owner](const auto& sub) { return sub.owner == owner; });
 }
 
 } // namespace voidcord::Settings
