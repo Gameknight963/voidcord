@@ -12,6 +12,8 @@ internal sealed class SettingSchema
     public long IntMin { get; set; }
     public long IntMax { get; set; }
     public List<string> Choices { get; } = [];
+    public string? VisibleWhenKey { get; set; }
+    public string? VisibleWhenValue { get; set; }
 }
 
 internal sealed class PluginEntry
@@ -253,6 +255,14 @@ internal sealed class VoidcordState
                     break;
                 case "default":
                     schema.DefaultValue = val;
+                    break;
+                case "visibleWhen":
+                    int separator = val.IndexOf('=');
+                    if (separator > 0)
+                    {
+                        schema.VisibleWhenKey = val[..separator];
+                        schema.VisibleWhenValue = val[(separator + 1)..];
+                    }
                     break;
                 case "min":
                     if (long.TryParse(val, out long minVal))

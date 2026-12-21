@@ -10,6 +10,7 @@ public partial class MainForm : Form
     private VoidcordState currentState_ = new();
     private bool updatingList_;
     private bool lastRunningState_;
+    private bool stateRefreshPending_;
     private string? selectedStem_;
 
     [LibraryImport("uxtheme.dll", StringMarshalling = StringMarshalling.Utf16)]
@@ -66,6 +67,9 @@ public partial class MainForm : Form
 
         BeginInvoke(() =>
         {
+            // A live plugin can log each adjustment. Rebuilding the editors
+            // for log-only events would drop focus during the next edit.
+            stateRefreshPending_ |= !fileName.Equals("voidcord.log", StringComparison.OrdinalIgnoreCase);
             tmrDebounce.Stop();
             tmrDebounce.Start();
         });
@@ -74,7 +78,12 @@ public partial class MainForm : Form
     private void tmrDebounce_Tick(object? sender, EventArgs e)
     {
         tmrDebounce.Stop();
-        RefreshAll();
+        if (stateRefreshPending_)
+        {
+            stateRefreshPending_ = false;
+            RefreshState();
+        }
+        RefreshLog();
     }
 
     private void tmrLiveness_Tick(object? sender, EventArgs e)
@@ -246,12 +255,30 @@ public partial class MainForm : Form
 
         Dictionary<string, string> values = VoidcordState.LoadPluginSettings(rootDir_, plugin.Stem);
 
-        foreach (SettingSchema def in schema)
+        var conditional = new List<(SettingSchema Definition, Control Control)>();
+        void UpdateVisibility()
         {
-            string currentVal = values.GetValueOrDefault(def.Key, def.DefaultValue);
-            AddSettingControl(plugin.Stem, def, currentVal, values);
+            flpSettings.SuspendLayout();
+            foreach (var (def, control) in conditional)
+            {
+                control.Visible = values.GetValueOrDefault(def.VisibleWhenKey!) == def.VisibleWhenValue;
+            }
+            flpSettings.ResumeLayout();
         }
 
+        foreach (SettingSchema def in schema)
+        {
+            values.TryAdd(def.Key, def.DefaultValue);
+            int start = flpSettings.Controls.Count;
+            AddSettingControl(plugin.Stem, def, values[def.Key], values, UpdateVisibility);
+            if (def.VisibleWhenKey != null)
+            {
+                for (int i = start; i < flpSettings.Controls.Count; ++i)
+                    conditional.Add((def, flpSettings.Controls[i]));
+            }
+        }
+
+        UpdateVisibility();
         flpSettings.ResumeLayout();
     }
 
@@ -259,7 +286,8 @@ public partial class MainForm : Form
         string stem,
         SettingSchema def,
         string currentVal,
-        Dictionary<string, string> values)
+        Dictionary<string, string> values,
+        Action updateVisibility)
     {
         if (def.Type == "bool")
         {
@@ -300,7 +328,15 @@ public partial class MainForm : Form
         };
         flpSettings.Controls.Add(lbl);
 
-        if (def.Type == "int")
+        if (def.Type is "enum" or "uint32" or "rgba")
+        {
+            flpSettings.Controls.Add(CreateValueEditor(def, currentVal, value =>
+            {
+                values[def.Key] = value;
+                VoidcordState.SavePluginSettings(rootDir_, stem, values);
+            }));
+        }
+        else if (def.Type == "int")
         {
             decimal min = (def.IntMin != 0 || def.IntMax != 0) ? def.IntMin : decimal.MinValue;
             decimal max = (def.IntMin != 0 || def.IntMax != 0) ? def.IntMax : decimal.MaxValue;
@@ -327,7 +363,7 @@ public partial class MainForm : Form
             ComboBox combo = new()
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = 220,
+                Width = Math.Max(220, def.Choices.Max(s => TextRenderer.MeasureText(s, Font).Width) + 40),
                 Margin = new Padding(0, 0, 0, string.IsNullOrEmpty(def.Description) ? 8 : 2)
             };
             combo.Items.AddRange([.. def.Choices]);
@@ -339,6 +375,7 @@ public partial class MainForm : Form
                 {
                     values[def.Key] = chosen;
                     VoidcordState.SavePluginSettings(rootDir_, stem, values);
+                    updateVisibility();
                 }
             };
             flpSettings.Controls.Add(combo);
@@ -366,6 +403,7 @@ public partial class MainForm : Form
                 AutoSize = true,
                 ForeColor = SystemColors.GrayText,
                 Text = def.Description,
+                MaximumSize = new Size(460, 0),
                 Margin = new Padding(0, 0, 0, 10)
             };
             flpSettings.Controls.Add(desc);
