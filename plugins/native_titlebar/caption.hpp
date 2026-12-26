@@ -80,16 +80,16 @@ struct Caption {
 
         // All drawing and hit testing share overlay-local rectangles.
         int x = 0, end = right - left;
-        for (auto& cell : cells) cell = {};
+        for (RECT& cell : cells) cell = {};
         for (int i = 0; i < count; ++i) {
-            const auto button = visible[i];
+            const Button button = visible[i];
             if (button == Button::Back || button == Button::Forward) {
                 cells[static_cast<int>(button)] = { x, 0, x + width, bottom - top };
                 x += width;
             }
         }
         for (int i = count - 1; i >= 0; --i) {
-            const auto button = visible[i];
+            const Button button = visible[i];
             if (button == Button::Inbox || button == Button::Help) {
                 cells[static_cast<int>(button)] = { end - width, 0, end, bottom - top };
                 end -= width;
@@ -110,7 +110,7 @@ struct Caption {
     }
 
     Button Hit(HWND hwnd, LPARAM pos, bool client) const {
-        auto pt = LocalPoint(hwnd, pos, client);
+        const POINT pt = LocalPoint(hwnd, pos, client);
         for (int i = 0; i < buttonCount; ++i)
             if (PtInRect(&cells[i], pt)) return static_cast<Button>(i);
         return Button::None;
@@ -132,12 +132,12 @@ struct Caption {
         HFONT symbols = CreateFontW(-MulDiv(14, dpi, 96), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
             DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe MDL2 Assets");
         HFONT font = CreateFontIndirectW(&metrics.lfCaptionFont);
-        auto old = SelectObject(dc, symbols);
+        HGDIOBJ old = SelectObject(dc, symbols);
         bool ok = symbols && font;
         constexpr wchar_t glyphs[] = L"\uE72B\uE72A\uE715\uE897";
         constexpr UINT format = DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER;
         for (int i = 0; i < count; ++i) {
-            const auto button = visible[i];
+            const Button button = visible[i];
             const int index = static_cast<int>(button);
             RECT cell = cells[index];
             if (cell.left > iconRect.right) textRect.right = std::min(textRect.right, cell.left);
@@ -161,7 +161,7 @@ struct Caption {
         DeleteObject(font);
         CloseThemeData(theme);
 
-        auto icon = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, ICON_SMALL2, dpi));
+        HICON icon = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, ICON_SMALL2, dpi));
         if (!icon) icon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICONSM));
         if (!icon) icon = reinterpret_cast<HICON>(SendMessageW(hwnd, WM_GETICON, ICON_BIG, dpi));
         if (icon) DrawIconEx(dc, iconRect.left, iconRect.top, icon, iconRect.right - iconRect.left,
@@ -179,10 +179,10 @@ struct Caption {
         info.bmiHeader.biPlanes = 1;
         info.bmiHeader.biBitCount = 32;
         void* pixels{};
-        auto dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+        HBITMAP dib = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
         bool ok = false;
         if (dib) {
-            auto old = SelectObject(dc, dib);
+            HGDIOBJ old = SelectObject(dc, dib);
             POINT origin{};
             BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
             ok = Draw(hwnd, dc, size, static_cast<DWORD*>(pixels)) &&
@@ -223,7 +223,7 @@ struct Caption {
     bool Input(HWND hwnd, UINT msg, LPARAM pos) {
         const bool captured = pressed != Button::None;
         if (msg == WM_NCMOUSEMOVE || (captured && msg == WM_MOUSEMOVE)) {
-            auto over = Hit(hwnd, pos, msg == WM_MOUSEMOVE);
+            const Button over = Hit(hwnd, pos, msg == WM_MOUSEMOVE);
             if (over != hot) {
                 hot = over;
                 if (!captured && hot != Button::None) {
@@ -235,7 +235,7 @@ struct Caption {
             return captured;
         }
         if (msg == WM_NCLBUTTONDOWN || msg == WM_NCLBUTTONDBLCLK) {
-            auto over = Hit(hwnd, pos, false);
+            const Button over = Hit(hwnd, pos, false);
             if (over == Button::None) return false;
             SetActiveWindow(hwnd);
             SetCapture(hwnd);
@@ -244,7 +244,7 @@ struct Caption {
             return true;
         }
         if (captured && (msg == WM_LBUTTONUP || msg == WM_NCLBUTTONUP)) {
-            auto over = Hit(hwnd, pos, msg == WM_LBUTTONUP);
+            const Button over = Hit(hwnd, pos, msg == WM_LBUTTONUP);
             const bool clicked = over == pressed;
             Reset(hwnd);
             Paint(hwnd, bounds);

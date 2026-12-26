@@ -1,4 +1,5 @@
-#pragma once
+#ifndef VOIDCORD_HPP
+#define VOIDCORD_HPP
 
 #include "voidcord.h"
 
@@ -10,21 +11,32 @@
 #include <string_view>
 #include <vector>
 
-namespace voidcord::Sdk {
+// Define VOIDCORD_PLUGIN_METADATA and bool VoidcordPluginInit() in one .cpp.
+// The C entry point below binds the SDK before calling VoidcordPluginInit.
+// Use voidcord:: functions from init onward, never in static initializers.
+bool VoidcordPluginInit();
+
+namespace voidcord {
+
+// The plugin's translation units share one binding for the lifetime of its DLL.
+namespace detail {
+inline const VoidcordHostApi* host;
+inline VoidcordPluginHandle hPlugin;
+} // namespace detail
 
 struct HttpRequestView {
     std::string_view Method;
     std::string_view Url;
 };
 
-using HttpInterceptorFn = VoidcordHttpVerdict (*)(const HttpRequestView& request);
+using HttpInterceptorFn = VoidcordHttpVerdict (*)(HttpRequestView request);
 
 struct GatewayEventView {
     std::string_view Name;
     std::string_view Json;
 };
 
-using GatewayInterceptorFn = VoidcordGatewayVerdict (*)(const GatewayEventView& event);
+using GatewayInterceptorFn = VoidcordGatewayVerdict (*)(GatewayEventView event);
 
 // Match a choice from the same plugin. Empty means always visible.
 struct VisibleWhen {
@@ -32,293 +44,309 @@ struct VisibleWhen {
     const char* Value = nullptr;
 };
 
-class HostApi {
-public:
-    explicit HostApi(const VoidcordHostApi* raw) noexcept : raw_(raw) {}
+inline void Log(const char* message) {
+    detail::host->LogWrite(message);
+}
 
-    [[nodiscard]] bool IsCompatible(std::uint32_t minMinor = 0) const noexcept {
-        return raw_ != nullptr &&
-               raw_->ApiMajor == VOIDCORD_API_MAJOR &&
-               raw_->ApiMinor >= minMinor &&
-               raw_->StructSize >= (minMinor >= 7 ? sizeof(VoidcordHostApi) : offsetof(VoidcordHostApi, OnSettingChanged));
-    }
+inline void Log(std::string message) {
+    detail::host->LogWrite(message.c_str());
+}
 
-    void Log(const char* message) const {
-        raw_->LogWrite(message);
-    }
+[[nodiscard]] inline std::uintptr_t HostBase() {
+    return detail::host->GetHostBase();
+}
 
-    void Log(const std::string& message) const {
-        raw_->LogWrite(message.c_str());
-    }
+[[nodiscard]] inline std::uint8_t* Ptr(std::uint32_t rva) {
+    return reinterpret_cast<std::uint8_t*>(detail::host->GetHostBase() + rva);
+}
 
-    [[nodiscard]] std::uintptr_t HostBase() const noexcept {
-        return raw_->GetHostBase();
-    }
+[[nodiscard]] inline std::string_view BuildFingerprint() {
+    return detail::host->GetBuildFingerprint();
+}
 
-    [[nodiscard]] std::uint8_t* Ptr(std::uint32_t rva) const noexcept {
-        return reinterpret_cast<std::uint8_t*>(raw_->GetHostBase() + rva);
-    }
+[[nodiscard]] inline bool IsExecutableRva(std::uint32_t rva) {
+    return detail::host->IsExecutableRva(rva);
+}
 
-    [[nodiscard]] std::string_view BuildFingerprint() const noexcept {
-        return raw_->GetBuildFingerprint();
-    }
-
-    [[nodiscard]] bool IsExecutableRva(std::uint32_t rva) const noexcept {
-        return raw_->IsExecutableRva(rva);
-    }
-
-    [[nodiscard]] std::vector<VoidcordSection> Sections() const {
-        const std::size_t count = raw_->GetSectionCount();
-        std::vector<VoidcordSection> result;
-        result.reserve(count);
-        for (std::size_t i = 0; i < count; ++i) {
-            VoidcordSection sec{};
-            if (raw_->GetSection(i, &sec)) {
-                result.push_back(sec);
-            }
+[[nodiscard]] inline std::vector<VoidcordSection> Sections() {
+    const std::size_t count = detail::host->GetSectionCount();
+    std::vector<VoidcordSection> result;
+    result.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        VoidcordSection sec{};
+        if (detail::host->GetSection(i, &sec)) {
+            result.push_back(sec);
         }
-        return result;
     }
+    return result;
+}
 
-    [[nodiscard]] std::size_t FunctionCount() const noexcept {
-        return raw_->GetFunctionCount();
+[[nodiscard]] inline std::size_t SectionCount() {
+    return detail::host->GetSectionCount();
+}
+
+[[nodiscard]] inline std::optional<VoidcordSection> GetSection(std::size_t index) {
+    VoidcordSection section{};
+    if (detail::host->GetSection(index, &section)) return section;
+    return std::nullopt;
+}
+
+[[nodiscard]] inline std::size_t FunctionCount() {
+    return detail::host->GetFunctionCount();
+}
+
+[[nodiscard]] inline std::optional<VoidcordFunctionRange> GetFunction(std::size_t index) {
+    VoidcordFunctionRange range{};
+    if (detail::host->GetFunction(index, &range)) {
+        return range;
     }
+    return std::nullopt;
+}
 
-    [[nodiscard]] std::optional<VoidcordFunctionRange> GetFunction(std::size_t index) const noexcept {
-        VoidcordFunctionRange range{};
-        if (raw_->GetFunction(index, &range)) {
-            return range;
-        }
-        return std::nullopt;
+[[nodiscard]] inline std::optional<VoidcordFunctionRange> FindFunction(std::uint32_t rva) {
+    VoidcordFunctionRange range{};
+    if (detail::host->FindFunction(rva, &range)) {
+        return range;
     }
+    return std::nullopt;
+}
 
-    [[nodiscard]] std::optional<VoidcordFunctionRange> FindFunction(std::uint32_t rva) const noexcept {
-        VoidcordFunctionRange range{};
-        if (raw_->FindFunction(rva, &range)) {
-            return range;
-        }
-        return std::nullopt;
+[[nodiscard]] inline std::optional<VoidcordFunctionRange> FindFunctionExact(std::uint32_t beginRva) {
+    VoidcordFunctionRange range{};
+    if (detail::host->FindFunctionExact(beginRva, &range)) {
+        return range;
     }
+    return std::nullopt;
+}
 
-    [[nodiscard]] std::optional<VoidcordFunctionRange> FindFunctionExact(std::uint32_t beginRva) const noexcept {
-        VoidcordFunctionRange range{};
-        if (raw_->FindFunctionExact(beginRva, &range)) {
-            return range;
-        }
-        return std::nullopt;
+[[nodiscard]] inline std::vector<std::uint32_t> FindData(std::string_view needle) {
+    const std::size_t total = detail::host->FindData(needle.data(), needle.size(), nullptr, 0);
+    std::vector<std::uint32_t> hits(total);
+    if (total > 0) {
+        detail::host->FindData(needle.data(), needle.size(), hits.data(), hits.size());
     }
+    return hits;
+}
 
-    [[nodiscard]] std::vector<std::uint32_t> FindData(std::string_view needle) const {
-        const std::size_t total = raw_->FindData(needle.data(), needle.size(), nullptr, 0);
-        std::vector<std::uint32_t> hits(total);
-        if (total > 0) {
-            raw_->FindData(needle.data(), needle.size(), hits.data(), hits.size());
-        }
-        return hits;
+[[nodiscard]] inline std::optional<VoidcordDecodedInsn> DecodeOne(
+    std::uint32_t rva,
+    std::uint32_t maxBytes) {
+    VoidcordDecodedInsn insn{};
+    if (detail::host->DecodeOne(rva, maxBytes, &insn)) {
+        return insn;
     }
+    return std::nullopt;
+}
 
-    [[nodiscard]] std::optional<VoidcordDecodedInsn> DecodeOne(
-        std::uint32_t rva,
-        std::uint32_t maxBytes) const noexcept {
-        VoidcordDecodedInsn insn{};
-        if (raw_->DecodeOne(rva, maxBytes, &insn)) {
-            return insn;
-        }
-        return std::nullopt;
-    }
-
-    [[nodiscard]] std::vector<VoidcordDecodedInsn> DecodeRange(
-        std::uint32_t beginRva,
-        std::uint32_t endRva) const {
-        std::vector<VoidcordDecodedInsn> result;
-        struct Collector {
-            static bool OnInsn(const VoidcordDecodedInsn* insn, void* userData) {
-                std::vector<VoidcordDecodedInsn>* out =
-                    static_cast<std::vector<VoidcordDecodedInsn>*>(userData);
-                out->push_back(*insn);
-                return true;
-            }
-        };
-        raw_->DecodeRange(beginRva, endRva, &Collector::OnInsn, &result);
-        return result;
-    }
-
-    template <typename LocateFn>
-    [[nodiscard]] std::optional<std::uint32_t> ResolveRva(
-        const char* key,
-        std::uint32_t version,
-        LocateFn&& locate) const {
-        struct Trampoline {
-            static bool Call(void* userData, uint32_t* outRva) {
-                LocateFn* fn = static_cast<LocateFn*>(userData);
-                const std::optional<std::uint32_t> found = (*fn)();
-                if (!found.has_value()) {
-                    return false;
-                }
-                *outRva = *found;
-                return true;
-            }
-        };
-
-        std::uint32_t rva = 0;
-        if (raw_->ResolveRva(key, version, &Trampoline::Call, &locate, &rva)) {
-            return rva;
-        }
-        return std::nullopt;
-    }
-
-    [[nodiscard]] bool WriteCode(std::uint32_t rva, std::span<const std::uint8_t> bytes) const noexcept {
-        return raw_->WriteCode(rva, bytes.data(), bytes.size());
-    }
-
-    template <typename FnPtr>
-    [[nodiscard]] bool HookFunction(std::uint32_t rva, FnPtr detour, FnPtr* outOriginal) const noexcept {
-        void* orig = nullptr;
-        if (!raw_->HookFunction(rva, reinterpret_cast<void*>(detour), &orig)) {
+[[nodiscard]] inline std::vector<VoidcordDecodedInsn> DecodeRange(
+    std::uint32_t beginRva,
+    std::uint32_t endRva) {
+    std::vector<VoidcordDecodedInsn> result;
+    detail::host->DecodeRange(beginRva, endRva, [](const VoidcordDecodedInsn* insn, void* data) {
+        std::vector<VoidcordDecodedInsn>* out = static_cast<std::vector<VoidcordDecodedInsn>*>(data);
+        try {
+            out->push_back(*insn);
+            return true;
+        } catch (...) {
+            out->clear();
             return false;
         }
-        *outOriginal = reinterpret_cast<FnPtr>(orig);
-        return true;
-    }
+    }, &result);
+    return result;
+}
 
-    [[nodiscard]] bool RegisterHttpInterceptor(HttpInterceptorFn callback) const noexcept {
-        struct Trampoline {
-            static VoidcordHttpVerdict Call(const VoidcordHttpRequest* req, void* userData) {
-                HttpInterceptorFn fn = reinterpret_cast<HttpInterceptorFn>(userData);
-                const HttpRequestView view{
-                    .Method = std::string_view(req->Method, req->MethodLen),
-                    .Url = std::string_view(req->Url, req->UrlLen),
-                };
-                return fn(view);
+template <typename LocateFn>
+[[nodiscard]] inline std::optional<std::uint32_t> ResolveRva(
+    const char* key,
+    std::uint32_t version,
+    LocateFn locate) {
+    struct Trampoline {
+        static bool Call(void* userData, uint32_t* outRva) {
+            LocateFn* fn = static_cast<LocateFn*>(userData);
+            std::optional<std::uint32_t> found;
+            try {
+                found = (*fn)();
+            } catch (...) {
+                return false;
             }
-        };
-        return raw_->RegisterHttpInterceptor(&Trampoline::Call, reinterpret_cast<void*>(callback));
-    }
-
-    [[nodiscard]] bool RegisterGatewayInterceptor(
-        const char* eventName,
-        GatewayInterceptorFn callback) const noexcept {
-        struct Trampoline {
-            static VoidcordGatewayVerdict Call(const VoidcordGatewayEvent* ev, void* userData) {
-                GatewayInterceptorFn fn = reinterpret_cast<GatewayInterceptorFn>(userData);
-                const GatewayEventView view{
-                    .Name = std::string_view(ev->Name, ev->NameLen),
-                    .Json = std::string_view(ev->Json, ev->JsonLen),
-                };
-                return fn(view);
+            if (!found.has_value()) {
+                return false;
             }
-        };
-        return raw_->RegisterGatewayInterceptor(
-            eventName, &Trampoline::Call, reinterpret_cast<void*>(callback));
-    }
-
-    [[nodiscard]] std::filesystem::path GetPluginDataDir(const char* pluginName) const {
-        wchar_t buf[512]{};
-        const std::size_t len = raw_->GetPluginDataDir(pluginName, buf, 512);
-        if (len == 0 || len >= 512) {
-            return {};
+            *outRva = *found;
+            return true;
         }
-        return std::filesystem::path(buf, buf + len);
-    }
+    };
 
-    bool DefineBool(
-        const char* pluginName, const char* key, const char* label, const char* description,
-        bool defaultVal, VisibleWhen when = {}) const noexcept {
-        return Define(pluginName, VOIDCORD_SETTING_BOOL, key, label, description, defaultVal ? "1" : "0", when);
+    std::uint32_t rva = 0;
+    if (detail::host->ResolveRva(key, version, &Trampoline::Call, &locate, &rva)) {
+        return rva;
     }
+    return std::nullopt;
+}
 
-    bool DefineInt(
-        const char* pluginName, const char* key, const char* label, const char* description,
-        std::int64_t defaultVal, std::int64_t minVal = 0, std::int64_t maxVal = 0,
-        VisibleWhen when = {}) const {
-        return Define(pluginName, VOIDCORD_SETTING_INT, key, label, description,
-                      std::to_string(defaultVal).c_str(), when, {}, minVal, maxVal);
+[[nodiscard]] inline bool WriteCode(std::uint32_t rva, std::span<const std::uint8_t> bytes) {
+    return detail::host->WriteCode(detail::hPlugin, rva, bytes.data(), bytes.size());
+}
+
+template <typename FnPtr>
+[[nodiscard]] inline bool HookFunction(std::uint32_t rva, FnPtr detour, FnPtr* outOriginal) {
+    void* orig = nullptr;
+    if (!detail::host->HookFunction(detail::hPlugin, rva, reinterpret_cast<void*>(detour), &orig)) {
+        return false;
     }
+    *outOriginal = reinterpret_cast<FnPtr>(orig);
+    return true;
+}
 
-    bool DefineString(
-        const char* pluginName, const char* key, const char* label, const char* description,
-        const char* defaultVal, VisibleWhen when = {}) const noexcept {
-        return Define(pluginName, VOIDCORD_SETTING_STRING, key, label, description, defaultVal, when);
-    }
+inline bool RegisterHttpInterceptor(HttpInterceptorFn callback) {
+    return detail::host->RegisterHttpInterceptor(detail::hPlugin,
+        [](const VoidcordHostApi*, VoidcordPluginHandle, const VoidcordHttpRequest* request, void* data) {
+            HttpInterceptorFn fn = reinterpret_cast<HttpInterceptorFn>(data);
+            try {
+                return fn({{request->Method, request->MethodLen}, {request->Url, request->UrlLen}});
+            } catch (...) {
+                Log("HTTP interceptor threw an exception");
+                return VOIDCORD_HTTP_KEEP;
+            }
+        }, reinterpret_cast<void*>(callback));
+}
 
-    bool DefineChoice(
-        const char* pluginName, const char* key, const char* label, const char* description,
-        const char* defaultVal, std::span<const char* const> choices, VisibleWhen when = {}) const noexcept {
-        return Define(pluginName, VOIDCORD_SETTING_CHOICE, key, label, description, defaultVal, when, choices);
-    }
+inline bool RegisterGatewayInterceptor(const char* eventName, GatewayInterceptorFn callback) {
+    return detail::host->RegisterGatewayInterceptor(detail::hPlugin, eventName,
+        [](const VoidcordHostApi*, VoidcordPluginHandle, const VoidcordGatewayEvent* event, void* data) {
+            GatewayInterceptorFn fn = reinterpret_cast<GatewayInterceptorFn>(data);
+            try {
+                return fn({{event->Name, event->NameLen}, {event->Json, event->JsonLen}});
+            } catch (...) {
+                Log("Gateway interceptor threw an exception");
+                return VOIDCORD_GATEWAY_KEEP;
+            }
+        }, reinterpret_cast<void*>(callback));
+}
 
-    bool DefineEnum(
-        const char* pluginName, const char* key, const char* label, const char* description,
-        const char* defaultVal, std::span<const char* const> choices, VisibleWhen when = {}) const noexcept {
-        return Define(pluginName, VOIDCORD_SETTING_ENUM, key, label, description, defaultVal, when, choices);
-    }
+[[nodiscard]] inline std::filesystem::path GetPluginDataDir() {
+    std::size_t length = detail::host->GetPluginDataDir(detail::hPlugin, nullptr, 0);
+    if (!length) return {};
+    std::wstring path(length, L'\0');
+    detail::host->GetPluginDataDir(detail::hPlugin, path.data(), length + 1);
+    return std::filesystem::path(path);
+}
 
-    bool DefineUInt32(
-        const char* pluginName, const char* key, const char* label, const char* description,
-        const char* defaultVal, VisibleWhen when = {}) const noexcept {
-        return Define(pluginName, VOIDCORD_SETTING_UINT32, key, label, description, defaultVal, when);
-    }
+inline bool DefineSetting(VoidcordSettingDef def) {
+    def.StructSize = sizeof(def);
+    return detail::host->DefineSetting(detail::hPlugin, &def);
+}
 
-    bool DefineRgba(
-        const char* pluginName, const char* key, const char* label, const char* description,
-        const char* defaultVal, VisibleWhen when = {}) const noexcept {
-        return Define(pluginName, VOIDCORD_SETTING_RGBA, key, label, description, defaultVal, when);
-    }
+namespace detail {
+inline bool Define(VoidcordSettingType type, const char* key, const char* label,
+                   const char* value, const char* description, VisibleWhen when,
+                   std::span<const char* const> choices = {}, std::int64_t min = 0, std::int64_t max = 0) {
+    VoidcordSettingDef def{};
+    def.Type = type;
+    def.Key = key;
+    def.Label = label;
+    def.Description = description;
+    def.DefaultValue = value;
+    def.IntMin = min;
+    def.IntMax = max;
+    def.Choices = choices.data();
+    def.ChoiceCount = choices.size();
+    def.VisibleWhenKey = when.Key;
+    def.VisibleWhenValue = when.Value;
+    return DefineSetting(def);
+}
+} // namespace detail
 
-    [[nodiscard]] bool GetSettingBool(const char* pluginName, const char* key, bool defaultVal) const noexcept {
-        return raw_->GetSettingBool(pluginName, key, defaultVal);
-    }
+inline bool DefineBool(const char* key, const char* label, bool value,
+                       const char* description = nullptr, VisibleWhen when = {}) {
+    return detail::Define(VOIDCORD_SETTING_BOOL, key, label, value ? "1" : "0", description, when);
+}
 
-    [[nodiscard]] std::int64_t GetSettingInt(
-        const char* pluginName,
-        const char* key,
-        std::int64_t defaultVal) const noexcept {
-        return raw_->GetSettingInt(pluginName, key, defaultVal);
-    }
+inline bool DefineInt(const char* key, const char* label, std::int64_t value,
+                      std::int64_t min = 0, std::int64_t max = 0,
+                      const char* description = nullptr, VisibleWhen when = {}) {
+    return detail::Define(VOIDCORD_SETTING_INT, key, label, std::to_string(value).c_str(),
+                          description, when, {}, min, max);
+}
 
-    [[nodiscard]] std::string GetSettingString(
-        const char* pluginName,
-        const char* key,
-        std::string_view defaultVal = {}) const {
-        const std::size_t needed = raw_->GetSettingString(pluginName, key, nullptr, 0);
-        if (needed == 0) {
-            return std::string(defaultVal);
+inline bool DefineString(const char* key, const char* label, const char* value,
+                         const char* description = nullptr, VisibleWhen when = {}) {
+    return detail::Define(VOIDCORD_SETTING_STRING, key, label, value, description, when);
+}
+
+inline bool DefineChoice(const char* key, const char* label, const char* value,
+                         std::span<const char* const> choices, const char* description = nullptr,
+                         VisibleWhen when = {}) {
+    return detail::Define(VOIDCORD_SETTING_CHOICE, key, label, value, description, when, choices);
+}
+
+inline bool DefineEnum(const char* key, const char* label, const char* value,
+                       std::span<const char* const> choices, const char* description = nullptr,
+                       VisibleWhen when = {}) {
+    return detail::Define(VOIDCORD_SETTING_ENUM, key, label, value, description, when, choices);
+}
+
+inline bool DefineUInt32(const char* key, const char* label, const char* value,
+                         const char* description = nullptr, VisibleWhen when = {}) {
+    return detail::Define(VOIDCORD_SETTING_UINT32, key, label, value, description, when);
+}
+
+inline bool DefineRgba(const char* key, const char* label, const char* value,
+                       const char* description = nullptr, VisibleWhen when = {}) {
+    return detail::Define(VOIDCORD_SETTING_RGBA, key, label, value, description, when);
+}
+
+[[nodiscard]] inline bool GetSettingBool(const char* key) {
+    return detail::host->GetSettingBool(detail::hPlugin, key);
+}
+
+[[nodiscard]] inline std::int64_t GetSettingInt(const char* key) {
+    return detail::host->GetSettingInt(detail::hPlugin, key);
+}
+
+[[nodiscard]] inline std::string GetSettingString(const char* key) {
+    std::string value;
+    for (;;) {
+        std::size_t length = detail::host->GetSettingString(detail::hPlugin, key, value.data(), value.size() + 1);
+        if (length <= value.size()) {
+            value.resize(length);
+            return value;
         }
-        std::string result(needed, '\0');
-        raw_->GetSettingString(pluginName, key, result.data(), needed + 1);
-        return result;
+        value.resize(length);
     }
+}
 
-    bool SetSetting(const char* pluginName, const char* key, const char* value) const noexcept {
-        return raw_->SetSetting(pluginName, key, value);
+inline bool SetSetting(const char* key, const char* value) {
+    return detail::host->SetSetting(detail::hPlugin, key, value);
+}
+
+using SettingChangedFn = void (*)(const char* key);
+
+inline bool OnSettingChanged(SettingChangedFn callback) {
+    return detail::host->OnSettingChanged(detail::hPlugin,
+        [](const VoidcordHostApi*, VoidcordPluginHandle, const char* key, void* data) {
+            SettingChangedFn fn = reinterpret_cast<SettingChangedFn>(data);
+            try {
+                fn(key);
+            } catch (...) {
+                Log("Settings callback threw an exception");
+            }
+        }, reinterpret_cast<void*>(callback));
+}
+
+} // namespace voidcord
+
+extern "C" VOIDCORD_PLUGIN_EXPORT inline bool voidcord_plugin_init(
+    const VoidcordHostApi* host, VoidcordPluginHandle hPlugin)
+{
+    voidcord::detail::host = host;
+    voidcord::detail::hPlugin = hPlugin;
+    try {
+        return VoidcordPluginInit();
+    } catch (...) {
+        host->LogWrite("Plugin initialization threw an exception");
+        return false;
     }
+}
 
-    bool OnSettingChanged(const char* pluginName, VoidcordSettingChangedFn callback, void* userData = nullptr) const noexcept {
-        return IsCompatible(7) && raw_->OnSettingChanged(pluginName, callback, userData);
-    }
-
-private:
-    bool Define(
-        const char* pluginName, VoidcordSettingType type, const char* key, const char* label,
-        const char* description, const char* defaultVal, VisibleWhen when,
-        std::span<const char* const> choices = {}, std::int64_t minVal = 0, std::int64_t maxVal = 0) const noexcept {
-        VoidcordSettingDef def{};
-        def.StructSize = sizeof(def);
-        def.Type = type;
-        def.Key = key;
-        def.Label = label;
-        def.Description = description;
-        def.DefaultValue = defaultVal;
-        def.IntMin = minVal;
-        def.IntMax = maxVal;
-        def.Choices = choices.data();
-        def.ChoiceCount = choices.size();
-        def.VisibleWhenKey = when.Key;
-        def.VisibleWhenValue = when.Value;
-        return raw_->DefineSetting(pluginName, &def);
-    }
-
-    const VoidcordHostApi* raw_ = nullptr;
-};
-
-} // namespace voidcord::Sdk
+#endif /* VOIDCORD_HPP */

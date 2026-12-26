@@ -11,7 +11,7 @@ namespace voidcord::Patch {
 namespace {
 
 struct PatchedRange {
-    std::uint32_t OwnerId = 0;
+    VoidcordPluginHandle Owner = nullptr;
     std::uint32_t BeginRva = 0;
     std::uint32_t EndRva = 0;
     std::vector<std::uint8_t> OriginalBytes;
@@ -40,13 +40,13 @@ bool WriteCode(void* address, std::span<const std::uint8_t> bytes) {
     return true;
 }
 
-void RecordRange(std::uint32_t ownerId, std::uint32_t rva, std::span<const std::uint8_t> originalBytes) {
+void RecordRange(VoidcordPluginHandle hPlugin, std::uint32_t rva, std::span<const std::uint8_t> originalBytes) {
     if (originalBytes.empty()) {
         return;
     }
     std::lock_guard<std::mutex> lock(g_mutex);
     g_ranges.push_back(PatchedRange{
-        .OwnerId = ownerId,
+        .Owner = hPlugin,
         .BeginRva = rva,
         .EndRva = rva + static_cast<std::uint32_t>(originalBytes.size()),
         .OriginalBytes = std::vector<std::uint8_t>(originalBytes.begin(), originalBytes.end()),
@@ -67,14 +67,14 @@ bool HasOverlap(std::uint32_t rva, std::uint32_t len) {
     return false;
 }
 
-void RestoreByOwner(const Pe::Image& image, std::uint32_t ownerId) {
+void RestoreByOwner(const Pe::Image& image, VoidcordPluginHandle hPlugin) {
     std::vector<PatchedRange> toRestore;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         std::vector<PatchedRange> remaining;
         remaining.reserve(g_ranges.size());
         for (PatchedRange& range : g_ranges) {
-            if (range.OwnerId == ownerId) {
+            if (range.Owner == hPlugin) {
                 toRestore.push_back(std::move(range));
             } else {
                 remaining.push_back(std::move(range));

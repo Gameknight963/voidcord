@@ -9,8 +9,8 @@
 extern "C" {
 #endif
 
-#define VOIDCORD_API_MAJOR 1u
-#define VOIDCORD_API_MINOR 7u
+#define VOIDCORD_API_MAJOR 0u
+#define VOIDCORD_API_MINOR 1u
 
 #if defined(_WIN32)
 #define VOIDCORD_PLUGIN_EXPORT __declspec(dllexport)
@@ -73,27 +73,53 @@ typedef struct VoidcordDecodedInsn {
 } VoidcordDecodedInsn;
 
 typedef struct VoidcordHostApi VoidcordHostApi;
+typedef struct VoidcordPlugin* VoidcordPluginHandle;
 
 typedef enum VoidcordPluginFlags {
     VOIDCORD_PLUGIN_NONE       = 0u,
     VOIDCORD_PLUGIN_CAN_UNLOAD = 1u << 0
 } VoidcordPluginFlags;
 
+/* One NUL-terminated UTF-8 record per DLL. Discovery reads it without loading
+   the plugin. Id is case-insensitive and must be unique. Use ASCII letters,
+   digits, '-' and '_'. A period is also allowed between characters. */
 typedef struct VoidcordPluginInfo {
-    uint32_t StructSize;
-    const char* Name;
-    const char* Version;
-    const char* Description;
+    char Id[64];          /* Persistent key for settings and data. */
+    char Name[64];
+    char Version[32];
+    char Description[256];
     uint32_t Flags;
 } VoidcordPluginInfo;
 
-/* Plugin entry points:
- *   required: voidcord_plugin_init
- *   optional: voidcord_plugin_info, voidcord_plugin_shutdown
- */
-typedef bool (*VoidcordPluginInitFn)(const VoidcordHostApi* api);
-typedef void (*VoidcordPluginInfoFn)(VoidcordPluginInfo* outInfo);
-typedef void (*VoidcordPluginShutdownFn)(void);
+#ifdef __cplusplus
+#define VOIDCORD_C_LINKAGE extern "C"
+#else
+#define VOIDCORD_C_LINKAGE
+#endif
+
+/* Define once at file scope with VOIDCORD_PLUGIN_METADATA = { ... }; */
+#if defined(_MSC_VER)
+#pragma section(".vcinfo", read)
+#if defined(_M_IX86)
+#define VOIDCORD_KEEP_METADATA __pragma(comment(linker, "/include:_voidcord_metadata"))
+#else
+#define VOIDCORD_KEEP_METADATA __pragma(comment(linker, "/include:voidcord_metadata"))
+#endif
+#define VOIDCORD_PLUGIN_METADATA \
+    VOIDCORD_KEEP_METADATA VOIDCORD_C_LINKAGE __declspec(allocate(".vcinfo")) \
+    const VoidcordPluginInfo voidcord_metadata
+#else
+#define VOIDCORD_PLUGIN_METADATA \
+    VOIDCORD_C_LINKAGE __attribute__((section(".vcinfo"), used, retain)) \
+    const VoidcordPluginInfo voidcord_metadata
+#endif
+
+/* Export voidcord_plugin_init with VOIDCORD_PLUGIN_EXPORT. Return false to
+   abort loading. The host passes the same handle to registered callbacks and
+   the optional voidcord_plugin_shutdown export. Stop any plugin threads before
+   returning from shutdown. Native hooks require a restart to disable. */
+typedef bool (*VoidcordPluginInitFn)(const VoidcordHostApi* host, VoidcordPluginHandle hPlugin);
+typedef void (*VoidcordPluginShutdownFn)(const VoidcordHostApi* host, VoidcordPluginHandle hPlugin);
 
 /* Callback typedefs */
 typedef bool (*VoidcordLocateRvaFn)(void* userData, uint32_t* outRva);
@@ -126,7 +152,9 @@ typedef struct VoidcordHttpRequest {
     size_t UrlLen;
 } VoidcordHttpRequest;
 
-typedef VoidcordHttpVerdict (*VoidcordHttpInterceptorFn)(const VoidcordHttpRequest* request, void* userData);
+typedef VoidcordHttpVerdict (*VoidcordHttpInterceptorFn)(
+    const VoidcordHostApi* host, VoidcordPluginHandle hPlugin,
+    const VoidcordHttpRequest* request, void* userData);
 
 typedef enum VoidcordGatewayVerdict {
     VOIDCORD_GATEWAY_KEEP = 0,
@@ -141,7 +169,9 @@ typedef struct VoidcordGatewayEvent {
     size_t JsonLen;
 } VoidcordGatewayEvent;
 
-typedef VoidcordGatewayVerdict (*VoidcordGatewayInterceptorFn)(const VoidcordGatewayEvent* event, void* userData);
+typedef VoidcordGatewayVerdict (*VoidcordGatewayInterceptorFn)(
+    const VoidcordHostApi* host, VoidcordPluginHandle hPlugin,
+    const VoidcordGatewayEvent* event, void* userData);
 
 typedef enum VoidcordSettingType {
     VOIDCORD_SETTING_BOOL   = 1,
@@ -164,27 +194,36 @@ typedef struct VoidcordSettingDef {
     int64_t IntMax;
     const char* const* Choices;
     size_t ChoiceCount;
-    /* Optional in 1.6. Only display while the specified choice matches. */
+    /* Optional. Only display while the specified choice matches. */
     const char* VisibleWhenKey;
     const char* VisibleWhenValue;
 } VoidcordSettingDef;
 
 typedef bool (*VoidcordResolveRvaFn)(const char* key, uint32_t version, VoidcordLocateRvaFn locate, void* userData, uint32_t* outRva);
-typedef bool (*VoidcordWriteCodeFn)(uint32_t rva, const uint8_t* bytes, size_t len);
-typedef size_t (*VoidcordGetPluginDataDirFn)(const char* pluginName, wchar_t* outBuf, size_t outBufChars);
-typedef bool (*VoidcordHookFunctionFn)(uint32_t rva, void* detour, void** outOriginal);
-typedef bool (*VoidcordRegisterHttpInterceptorFn)(VoidcordHttpInterceptorFn callback, void* userData);
-typedef bool (*VoidcordRegisterGatewayInterceptorFn)(const char* eventName, VoidcordGatewayInterceptorFn callback, void* userData);
-typedef bool (*VoidcordDefineSettingFn)(const char* pluginName, const VoidcordSettingDef* def);
-typedef bool (*VoidcordGetSettingBoolFn)(const char* pluginName, const char* key, bool defaultVal);
-typedef int64_t (*VoidcordGetSettingIntFn)(const char* pluginName, const char* key, int64_t defaultVal);
-typedef size_t (*VoidcordGetSettingStringFn)(const char* pluginName, const char* key, char* outBuf, size_t outBufSize);
-typedef bool (*VoidcordSetSettingFn)(const char* pluginName, const char* key, const char* value);
+typedef bool (*VoidcordWriteCodeFn)(VoidcordPluginHandle hPlugin, uint32_t rva, const uint8_t* bytes, size_t len);
+typedef size_t (*VoidcordGetPluginDataDirFn)(VoidcordPluginHandle hPlugin, wchar_t* outBuf, size_t outBufChars);
+typedef bool (*VoidcordHookFunctionFn)(VoidcordPluginHandle hPlugin, uint32_t rva, void* detour, void** outOriginal);
+typedef bool (*VoidcordRegisterHttpInterceptorFn)(VoidcordPluginHandle hPlugin, VoidcordHttpInterceptorFn callback, void* userData);
+typedef bool (*VoidcordRegisterGatewayInterceptorFn)(VoidcordPluginHandle hPlugin, const char* eventName, VoidcordGatewayInterceptorFn callback, void* userData);
+/* DefineSetting copies the descriptor and its strings, including choices.
+   Use it for ranges, conditional visibility and other editor options. */
+typedef bool (*VoidcordDefineBoolFn)(VoidcordPluginHandle hPlugin, const char* key, const char* label, const char* description, bool defaultValue);
+typedef bool (*VoidcordDefineIntFn)(VoidcordPluginHandle hPlugin, const char* key, const char* label, const char* description, int64_t defaultValue);
+typedef bool (*VoidcordDefineStringFn)(VoidcordPluginHandle hPlugin, const char* key, const char* label, const char* description, const char* defaultValue);
+typedef bool (*VoidcordDefineSettingFn)(VoidcordPluginHandle hPlugin, const VoidcordSettingDef* def);
+/* Saved value, then declared default, then false, zero or empty.
+   GetSettingString and GetPluginDataDir return lengths excluding the NUL.
+   Pass NULL, 0 to measure before supplying a buffer of length + 1. */
+typedef bool (*VoidcordGetSettingBoolFn)(VoidcordPluginHandle hPlugin, const char* key);
+typedef int64_t (*VoidcordGetSettingIntFn)(VoidcordPluginHandle hPlugin, const char* key);
+typedef size_t (*VoidcordGetSettingStringFn)(VoidcordPluginHandle hPlugin, const char* key, char* outBuf, size_t outBufSize);
+typedef bool (*VoidcordSetSettingFn)(VoidcordPluginHandle hPlugin, const char* key, const char* value);
 /* Register during plugin initialization. Called once per changed key after
    committing the settings. May run on the watcher thread or the SetSetting
    caller's thread. Read current values through GetSetting* and defer UI work. */
-typedef void (*VoidcordSettingChangedFn)(const char* key, void* userData);
-typedef bool (*VoidcordOnSettingChangedFn)(const char* pluginName, VoidcordSettingChangedFn callback, void* userData);
+typedef void (*VoidcordSettingChangedFn)(
+    const VoidcordHostApi* host, VoidcordPluginHandle hPlugin, const char* key, void* userData);
+typedef bool (*VoidcordOnSettingChangedFn)(VoidcordPluginHandle hPlugin, VoidcordSettingChangedFn callback, void* userData);
 
 struct VoidcordHostApi {
     uint32_t StructSize;
@@ -214,6 +253,9 @@ struct VoidcordHostApi {
     VoidcordRegisterHttpInterceptorFn RegisterHttpInterceptor;
     VoidcordRegisterGatewayInterceptorFn RegisterGatewayInterceptor;
 
+    VoidcordDefineBoolFn DefineBool;
+    VoidcordDefineIntFn DefineInt;
+    VoidcordDefineStringFn DefineString;
     VoidcordDefineSettingFn DefineSetting;
     VoidcordGetSettingBoolFn GetSettingBool;
     VoidcordGetSettingIntFn GetSettingInt;

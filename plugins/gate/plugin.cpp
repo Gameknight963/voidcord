@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+namespace vc = voidcord;
+
 namespace {
 
 constexpr std::string_view GateBlockedLiteral = "desktop_access_gate_blocked";
@@ -34,14 +36,14 @@ std::uint32_t RangeSize(const VoidcordFunctionRange& fn) {
     return fn.EndRva - fn.BeginRva;
 }
 
-std::optional<VoidcordFunctionRange> FindGatePage(const voidcord::Sdk::HostApi& api) {
-    const std::vector<std::uint32_t> strHits = api.FindData(GateBlockedLiteral);
+std::optional<VoidcordFunctionRange> FindGatePage() {
+    const std::vector<std::uint32_t> strHits = vc::FindData(GateBlockedLiteral);
     if (strHits.empty()) {
-        api.Log("gate-plugin: literal 'desktop_access_gate_blocked' not found");
+        vc::Log("gate-plugin: literal 'desktop_access_gate_blocked' not found");
         return std::nullopt;
     }
 
-    const std::vector<VoidcordSection> sections = api.Sections();
+    const std::vector<VoidcordSection> sections = vc::Sections();
     std::vector<VoidcordFunctionRange> pages;
     for (const std::uint32_t strRva : strHits) {
         const std::uint32_t lo = strRva > LiteralReach ? strRva - LiteralReach : 0;
@@ -85,7 +87,7 @@ std::optional<VoidcordFunctionRange> FindGatePage(const voidcord::Sdk::HostApi& 
         }
 
         for (const std::uint32_t siteRva : bestSites) {
-            const std::optional<VoidcordFunctionRange> fn = api.FindFunction(siteRva);
+            const std::optional<VoidcordFunctionRange> fn = vc::FindFunction(siteRva);
             if (fn.has_value()) {
                 pages.push_back(*fn);
             }
@@ -105,16 +107,15 @@ std::optional<VoidcordFunctionRange> FindGatePage(const voidcord::Sdk::HostApi& 
         char buf[128]{};
         std::snprintf(buf, sizeof(buf),
             "gate-plugin: expected 1 page function, matched %zu", pages.size());
-        api.Log(buf);
+        vc::Log(buf);
         return std::nullopt;
     }
     return pages[0];
 }
 
 std::vector<std::uint32_t> CollectDirectCalls(
-    const voidcord::Sdk::HostApi& api,
     const VoidcordFunctionRange& fn) {
-    const std::vector<VoidcordDecodedInsn> insns = api.DecodeRange(fn.BeginRva, fn.EndRva);
+    const std::vector<VoidcordDecodedInsn> insns = vc::DecodeRange(fn.BeginRva, fn.EndRva);
     std::vector<std::uint32_t> targets;
     for (const VoidcordDecodedInsn& insn : insns) {
         if (insn.Kind == VOIDCORD_OP_CALL && insn.HasTarget) {
@@ -124,8 +125,8 @@ std::vector<std::uint32_t> CollectDirectCalls(
     return targets;
 }
 
-std::optional<std::uint32_t> LocateReader(const voidcord::Sdk::HostApi& api) {
-    const std::optional<VoidcordFunctionRange> page = FindGatePage(api);
+std::optional<std::uint32_t> LocateReader() {
+    const std::optional<VoidcordFunctionRange> page = FindGatePage();
     if (!page.has_value()) {
         return std::nullopt;
     }
@@ -134,9 +135,9 @@ std::optional<std::uint32_t> LocateReader(const voidcord::Sdk::HostApi& api) {
     std::snprintf(buf, sizeof(buf),
         "gate-plugin: page function at RVA 0x%X..0x%X (%u bytes)",
         page->BeginRva, page->EndRva, RangeSize(*page));
-    api.Log(buf);
+    vc::Log(buf);
 
-    const std::vector<VoidcordDecodedInsn> insns = api.DecodeRange(page->BeginRva, page->EndRva);
+    const std::vector<VoidcordDecodedInsn> insns = vc::DecodeRange(page->BeginRva, page->EndRva);
 
     std::vector<std::uint32_t> calls;
     for (const VoidcordDecodedInsn& insn : insns) {
@@ -148,11 +149,11 @@ std::optional<std::uint32_t> LocateReader(const voidcord::Sdk::HostApi& api) {
     // Pattern 1 (non-inlined stub): adjacent calls (A, B) where A is <= 64 bytes and A's first call is B.
     std::vector<std::uint32_t> candidates;
     for (std::size_t i = 0; i + 1 < calls.size(); ++i) {
-        const std::optional<VoidcordFunctionRange> stub = api.FindFunctionExact(calls[i]);
+        const std::optional<VoidcordFunctionRange> stub = vc::FindFunctionExact(calls[i]);
         if (!stub.has_value() || RangeSize(*stub) > MaxStubSize) {
             continue;
         }
-        const std::vector<std::uint32_t> stubCalls = CollectDirectCalls(api, *stub);
+        const std::vector<std::uint32_t> stubCalls = CollectDirectCalls(*stub);
         if (!stubCalls.empty() && stubCalls[0] == calls[i + 1]) {
             candidates.push_back(calls[i + 1]);
         }
@@ -191,23 +192,23 @@ std::optional<std::uint32_t> LocateReader(const voidcord::Sdk::HostApi& api) {
 
     std::snprintf(buf, sizeof(buf),
         "gate-plugin: expected 1 reader candidate, matched %zu", candidates.size());
-    api.Log(buf);
+    vc::Log(buf);
     return std::nullopt;
 }
 
-bool MatchesEnforcedShape(const voidcord::Sdk::HostApi& api, const VoidcordFunctionRange& fn) {
+bool MatchesEnforcedShape(const VoidcordFunctionRange& fn) {
     const std::uint32_t size = RangeSize(fn);
     if (size < 16 || size > 48) {
         return false;
     }
 
-    const std::uint8_t* raw = api.Ptr(fn.BeginRva);
+    const std::uint8_t* raw = vc::Ptr(fn.BeginRva);
     const bool validHead = (raw[0] == 0x50) || (raw[0] == 0x48 && raw[1] == 0x83 && raw[2] == 0xEC);
     if (!validHead || raw[size - 1] != 0xC3) {
         return false;
     }
 
-    const std::vector<VoidcordDecodedInsn> insns = api.DecodeRange(fn.BeginRva, fn.EndRva);
+    const std::vector<VoidcordDecodedInsn> insns = vc::DecodeRange(fn.BeginRva, fn.EndRva);
     if (insns.size() < 7 || insns.size() > 10) {
         return false;
     }
@@ -244,7 +245,7 @@ bool MatchesEnforcedShape(const voidcord::Sdk::HostApi& api, const VoidcordFunct
     if (i + 5 != insns.size() ||
         insns[i].Kind != VOIDCORD_OP_CALL ||
         !insns[i].HasTarget ||
-        !api.IsExecutableRva(insns[i].TargetRva)) {
+        !vc::IsExecutableRva(insns[i].TargetRva)) {
         return false;
     }
     ++i;
@@ -272,12 +273,12 @@ bool MatchesEnforcedShape(const voidcord::Sdk::HostApi& api, const VoidcordFunct
     return validEpilogue && insns[i + 1].Kind == VOIDCORD_OP_RET;
 }
 
-std::optional<std::uint32_t> LocateEnforced(const voidcord::Sdk::HostApi& api) {
+std::optional<std::uint32_t> LocateEnforced() {
     std::vector<std::uint32_t> candidates;
-    const std::size_t count = api.FunctionCount();
+    const std::size_t count = vc::FunctionCount();
     for (std::size_t idx = 0; idx < count; ++idx) {
-        const std::optional<VoidcordFunctionRange> fn = api.GetFunction(idx);
-        if (fn.has_value() && MatchesEnforcedShape(api, *fn)) {
+        const std::optional<VoidcordFunctionRange> fn = vc::GetFunction(idx);
+        if (fn.has_value() && MatchesEnforcedShape(*fn)) {
             candidates.push_back(fn->BeginRva);
         }
     }
@@ -286,7 +287,7 @@ std::optional<std::uint32_t> LocateEnforced(const voidcord::Sdk::HostApi& api) {
         char buf[128]{};
         std::snprintf(buf, sizeof(buf),
             "gate-plugin: expected 1 enforced candidate, matched %zu", candidates.size());
-        api.Log(buf);
+        vc::Log(buf);
         return std::nullopt;
     }
     return candidates[0];
@@ -294,55 +295,51 @@ std::optional<std::uint32_t> LocateEnforced(const voidcord::Sdk::HostApi& api) {
 
 } // namespace
 
-extern "C" VOIDCORD_PLUGIN_EXPORT void voidcord_plugin_info(VoidcordPluginInfo* outInfo) {
-    outInfo->Name = "Access Gate";
-    outInfo->Version = "0.1.0";
-    outInfo->Description = "Bypasses Phoenix access gate and restores notifications";
-    outInfo->Flags = VOIDCORD_PLUGIN_NONE;
-}
+VOIDCORD_PLUGIN_METADATA = {
+    .Id = "gate",
+    .Name = "Access Gate",
+    .Version = "0.1.0",
+    .Description = "Bypasses Phoenix access gate and restores notifications",
+    .Flags = VOIDCORD_PLUGIN_NONE,
+};
 
-extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostApi* rawApi) {
-    const voidcord::Sdk::HostApi api(rawApi);
-    if (!api.IsCompatible()) {
-        return false;
-    }
-
+bool VoidcordPluginInit() {
     bool anyOk = false;
 
-    const std::optional<std::uint32_t> readerRva = api.ResolveRva(
+    const std::optional<std::uint32_t> readerRva = vc::ResolveRva(
         "gate.reader", ReaderLocatorVersion,
-        [&api]() { return LocateReader(api); });
+        LocateReader);
     if (readerRva.has_value()) {
-        const std::uint8_t* target = api.Ptr(*readerRva);
+        const std::uint8_t* target = vc::Ptr(*readerRva);
         char buf[128]{};
         std::snprintf(buf, sizeof(buf),
             "gate-plugin: reader at RVA 0x%X (orig bytes: %02X %02X %02X)",
             *readerRva, target[0], target[1], target[2]);
-        api.Log(buf);
+        vc::Log(buf);
 
-        if (api.WriteCode(*readerRva, ReturnNoGate)) {
-            api.Log("gate-plugin: patched with 'mov al, 2; ret' (open)");
+        if (vc::WriteCode(*readerRva, ReturnNoGate)) {
+            vc::Log("gate-plugin: patched with 'mov al, 2; ret' (open)");
             anyOk = true;
         } else {
-            api.Log("gate-plugin: WriteCode failed for reader");
+            vc::Log("gate-plugin: WriteCode failed for reader");
         }
     }
 
-    const std::optional<std::uint32_t> enforcedRva = api.ResolveRva(
+    const std::optional<std::uint32_t> enforcedRva = vc::ResolveRva(
         "gate.enforced", EnforcedLocatorVersion,
-        [&api]() { return LocateEnforced(api); });
+        LocateEnforced);
     if (enforcedRva.has_value()) {
-        const std::uint8_t* target = api.Ptr(*enforcedRva);
+        const std::uint8_t* target = vc::Ptr(*enforcedRva);
         char buf[128]{};
         std::snprintf(buf, sizeof(buf),
             "gate-plugin: enforced at RVA 0x%X (orig bytes: %02X %02X %02X)",
             *enforcedRva, target[0], target[1], target[2]);
-        api.Log(buf);
+        vc::Log(buf);
 
-        if (api.WriteCode(*enforcedRva, ReturnFalse)) {
-            api.Log("gate-plugin: enforced patched with 'xor eax, eax; ret' (notifications on)");
+        if (vc::WriteCode(*enforcedRva, ReturnFalse)) {
+            vc::Log("gate-plugin: enforced patched with 'xor eax, eax; ret' (notifications on)");
         } else {
-            api.Log("gate-plugin: WriteCode failed for enforced");
+            vc::Log("gate-plugin: WriteCode failed for enforced");
         }
     }
 

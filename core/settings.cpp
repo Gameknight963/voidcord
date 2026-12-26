@@ -1,6 +1,7 @@
 #include "settings.hpp"
 
 #include "log.hpp"
+#include "plugins.hpp"
 
 #include <Windows.h>
 
@@ -20,34 +21,15 @@ namespace {
 
 namespace fs = std::filesystem;
 
-struct SettingSchema {
-    VoidcordSettingType Type = VOIDCORD_SETTING_STRING;
-    std::string Key;
-    std::string Label;
-    std::string Description;
-    std::string DefaultValue;
-    std::int64_t IntMin = 0;
-    std::int64_t IntMax = 0;
-    std::vector<std::string> Choices;
-    std::string VisibleWhenKey;
-    std::string VisibleWhenValue;
-};
-
-struct PluginSettingsStore {
-    bool Loaded = false;
-    std::unordered_map<std::string, std::string> Values;
-    std::vector<SettingSchema> Schema;
-};
-
 std::mutex g_mutex;
 fs::path g_rootDir;
-std::unordered_map<std::string, PluginSettingsStore> g_stores;
+// The file watcher starts with an ID. API calls already have the record.
+std::unordered_map<std::string, Store*> g_stores;
 
 struct Subscription {
-    std::uint32_t owner;
-    std::string plugin;
-    VoidcordSettingChangedFn callback;
-    void* userData;
+    VoidcordPluginHandle Owner;
+    VoidcordSettingChangedFn Callback;
+    void* UserData;
 };
 // Unloading waits for callbacks in progress. A callback may read settings
 // or change another key without holding the store lock.
@@ -55,9 +37,10 @@ std::recursive_mutex g_callbackMutex;
 std::vector<Subscription> g_subscriptions;
 
 void Notify(const std::string& plugin, const std::string& key) {
-    std::lock_guard lock(g_callbackMutex);
-    for (const auto& sub : g_subscriptions) {
-        if (sub.plugin == plugin) sub.callback(key.c_str(), sub.userData);
+    std::lock_guard<std::recursive_mutex> lock(g_callbackMutex);
+    for (const Subscription& sub : g_subscriptions) {
+        if (sub.Owner->Id == plugin)
+            sub.Callback(Plugins::GetHostApi(), sub.Owner, key.c_str(), sub.UserData);
     }
 }
 
@@ -81,15 +64,14 @@ fs::path PluginDataDirLocked(const std::string& pluginName) {
     return g_rootDir / L"data" / pluginName;
 }
 
-bool LoadValuesFromDiskLocked(const std::string& pluginName, PluginSettingsStore& store) {
+bool LoadValuesFromDiskLocked(const std::string& pluginName, Store& store) {
     const fs::path cfgPath = PluginDataDirLocked(pluginName) / L"settings.cfg";
     std::ifstream in(cfgPath);
     if (!in.is_open()) {
-        store.Loaded = true;
         return false;
     }
 
-    decltype(store.Values) values;
+    SettingValues values;
     std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') {
@@ -107,13 +89,11 @@ bool LoadValuesFromDiskLocked(const std::string& pluginName, PluginSettingsStore
         values[key] = val;
     }
     if (in.bad()) return false;
-    for (const auto& def : store.Schema) values.try_emplace(def.Key, def.DefaultValue);
     store.Values = std::move(values);
-    store.Loaded = true;
     return true;
 }
 
-bool SaveValuesToDiskLocked(const std::string& pluginName, const PluginSettingsStore& store) {
+bool SaveValuesToDiskLocked(const std::string& pluginName, const Store& store) {
     if (g_rootDir.empty()) {
         return false;
     }
@@ -146,7 +126,7 @@ bool SaveValuesToDiskLocked(const std::string& pluginName, const PluginSettingsS
     return MoveFileExW(tmpPath.c_str(), finalPath.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
 }
 
-void SaveSchemaToDiskLocked(const std::string& pluginName, const PluginSettingsStore& store) {
+void SaveSchemaToDiskLocked(const std::string& pluginName, const Store& store) {
     if (g_rootDir.empty()) {
         return;
     }
@@ -202,21 +182,21 @@ void SaveSchemaToDiskLocked(const std::string& pluginName, const PluginSettingsS
 void ReloadPluginFromDisk(const std::string& pluginName) {
     std::vector<std::string> changed;
     {
-        std::lock_guard lock(g_mutex);
-        const auto it = g_stores.find(pluginName);
+        std::lock_guard<std::mutex> lock(g_mutex);
+        const std::unordered_map<std::string, Store*>::iterator it = g_stores.find(pluginName);
         if (it == g_stores.end()) return;
-        const auto previous = it->second.Values;
-        if (!LoadValuesFromDiskLocked(pluginName, it->second)) return;
-        const auto& current = it->second.Values;
-        for (const auto& [key, value] : current) {
-            const auto old = previous.find(key);
-            if (old == previous.end() || old->second != value) changed.push_back(key);
+        const SettingValues previous = it->second->Values;
+        if (!LoadValuesFromDiskLocked(pluginName, *it->second)) return;
+        const SettingValues& current = it->second->Values;
+        for (const SettingValues::value_type& item : current) {
+            const SettingValues::const_iterator old = previous.find(item.first);
+            if (old == previous.end() || old->second != item.second) changed.push_back(item.first);
         }
-        for (const auto& [key, value] : previous) {
-            if (!current.contains(key)) changed.push_back(key);
+        for (const SettingValues::value_type& item : previous) {
+            if (!current.contains(item.first)) changed.push_back(item.first);
         }
     }
-    for (const auto& key : changed) Notify(pluginName, key);
+    for (const std::string& key : changed) Notify(pluginName, key);
 }
 
 DWORD WINAPI SettingsWatcherProc(LPVOID) {
@@ -313,169 +293,127 @@ void StopWatcher() {
     g_watcherStop.store(true, std::memory_order_relaxed);
 }
 
-bool Define(const char* pluginName, const VoidcordSettingDef& def) {
-    if (pluginName == nullptr || pluginName[0] == '\0' ||
-        def.Key == nullptr || def.Key[0] == '\0' ||
-        def.StructSize < offsetof(VoidcordSettingDef, VisibleWhenKey)) {
-        return false;
+void Load(VoidcordPluginHandle hPlugin) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    LoadValuesFromDiskLocked(hPlugin->Id, hPlugin->Settings);
+}
+
+// Persist the complete schema and fill in missing defaults once, after init.
+void Publish(VoidcordPluginHandle hPlugin) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Store* store = &hPlugin->Settings;
+    g_stores.emplace(hPlugin->Id, store);
+    if (store->Schema.empty()) {
+        std::error_code ec;
+        fs::remove(PluginDataDirLocked(hPlugin->Id) / L"schema.cfg", ec);
+        return;
     }
+    bool changed = false;
+    for (const SettingSchema& setting : store->Schema) {
+        changed |= store->Values.try_emplace(setting.Key, setting.DefaultValue).second;
+    }
+    if (changed) SaveValuesToDiskLocked(hPlugin->Id, *store);
+    SaveSchemaToDiskLocked(hPlugin->Id, *store);
+}
+
+void Release(VoidcordPluginHandle hPlugin) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_stores.erase(hPlugin->Id);
+}
+
+bool Define(VoidcordPluginHandle hPlugin, const VoidcordSettingDef* def) {
+    if (!def || !def->Key || !*def->Key) return false;
 
     std::lock_guard<std::mutex> lock(g_mutex);
-    const std::string plugin(pluginName);
-    PluginSettingsStore& store = g_stores[plugin];
-    if (!store.Loaded) {
-        LoadValuesFromDiskLocked(plugin, store);
-    }
-
+    Store* store = &hPlugin->Settings;
     SettingSchema schema{};
-    schema.Type = def.Type;
-    schema.Key = def.Key;
-    schema.Label = (def.Label != nullptr) ? def.Label : def.Key;
-    schema.Description = (def.Description != nullptr) ? def.Description : "";
-    schema.DefaultValue = (def.DefaultValue != nullptr) ? def.DefaultValue : "";
-    schema.IntMin = def.IntMin;
-    schema.IntMax = def.IntMax;
-    if (def.StructSize >= sizeof(VoidcordSettingDef) && def.VisibleWhenKey && def.VisibleWhenValue) {
-        schema.VisibleWhenKey = def.VisibleWhenKey;
-        schema.VisibleWhenValue = def.VisibleWhenValue;
+    schema.Type = def->Type;
+    schema.Key = def->Key;
+    schema.Label = (def->Label != nullptr) ? def->Label : def->Key;
+    schema.Description = (def->Description != nullptr) ? def->Description : "";
+    schema.DefaultValue = (def->DefaultValue != nullptr) ? def->DefaultValue : "";
+    schema.IntMin = def->IntMin;
+    schema.IntMax = def->IntMax;
+    if (def->VisibleWhenKey && def->VisibleWhenValue) {
+        schema.VisibleWhenKey = def->VisibleWhenKey;
+        schema.VisibleWhenValue = def->VisibleWhenValue;
     }
-    if (def.Choices != nullptr && def.ChoiceCount > 0) {
-        schema.Choices.reserve(def.ChoiceCount);
-        for (std::size_t i = 0; i < def.ChoiceCount; ++i) {
-            if (def.Choices[i] != nullptr) {
-                schema.Choices.emplace_back(def.Choices[i]);
+    if (def->Choices != nullptr && def->ChoiceCount > 0) {
+        schema.Choices.reserve(def->ChoiceCount);
+        for (std::size_t i = 0; i < def->ChoiceCount; ++i) {
+            if (def->Choices[i] != nullptr) {
+                schema.Choices.emplace_back(def->Choices[i]);
             }
         }
     }
 
-    // Update existing schema entry if re-defined (e.g. after hot-reload), else append.
-    bool replaced = false;
-    for (SettingSchema& existing : store.Schema) {
-        if (existing.Key == schema.Key) {
-            existing = schema;
-            replaced = true;
-            break;
-        }
-    }
-    if (!replaced) {
-        store.Schema.push_back(schema);
-    }
+    const std::vector<SettingSchema>::iterator existing = std::find_if(
+        store->Schema.begin(), store->Schema.end(),
+        [def](const SettingSchema& setting) { return setting.Key == def->Key; });
+    if (existing == store->Schema.end()) store->Schema.push_back(std::move(schema));
+    else *existing = std::move(schema);
 
-    // Seed default value into settings.cfg if missing.
-    if (store.Values.find(schema.Key) == store.Values.end()) {
-        store.Values[schema.Key] = schema.DefaultValue;
-        SaveValuesToDiskLocked(plugin, store);
-    }
-
-    SaveSchemaToDiskLocked(plugin, store);
+    if (g_stores.contains(hPlugin->Id)) SaveSchemaToDiskLocked(hPlugin->Id, *store);
     return true;
 }
 
-bool GetBool(const char* pluginName, const char* key, bool defaultVal) {
-    if (pluginName == nullptr || key == nullptr) {
-        return defaultVal;
+static const char* LookupLocked(const Store* store, const char* key) {
+    const SettingValues::const_iterator saved = store->Values.find(key);
+    if (saved != store->Values.end()) return saved->second.c_str();
+    for (const SettingSchema& setting : store->Schema) {
+        if (setting.Key == key) return setting.DefaultValue.c_str();
     }
-
-    std::lock_guard<std::mutex> lock(g_mutex);
-    const std::string plugin(pluginName);
-    PluginSettingsStore& store = g_stores[plugin];
-    if (!store.Loaded) {
-        LoadValuesFromDiskLocked(plugin, store);
-    }
-
-    const std::unordered_map<std::string, std::string>::const_iterator it = store.Values.find(key);
-    if (it == store.Values.end()) {
-        return defaultVal;
-    }
-    const std::string& val = it->second;
-    return val != "0" && val != "false" && val != "FALSE";
+    return "";
 }
 
-std::int64_t GetInt(const char* pluginName, const char* key, std::int64_t defaultVal) {
-    if (pluginName == nullptr || key == nullptr) {
-        return defaultVal;
-    }
-
+bool GetBool(VoidcordPluginHandle hPlugin, const char* key) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const std::string plugin(pluginName);
-    PluginSettingsStore& store = g_stores[plugin];
-    if (!store.Loaded) {
-        LoadValuesFromDiskLocked(plugin, store);
-    }
-
-    const std::unordered_map<std::string, std::string>::const_iterator it = store.Values.find(key);
-    if (it == store.Values.end() || it->second.empty()) {
-        return defaultVal;
-    }
-
-    char* endPtr = nullptr;
-    const long long parsed = std::strtoll(it->second.c_str(), &endPtr, 10);
-    if (endPtr == it->second.c_str()) {
-        return defaultVal;
-    }
-    return static_cast<std::int64_t>(parsed);
+    const char* value = LookupLocked(&hPlugin->Settings, key);
+    return *value && std::strcmp(value, "0") != 0 && _stricmp(value, "false") != 0;
 }
 
-std::size_t GetString(const char* pluginName, const char* key, char* outBuf, std::size_t outBufSize) {
-    if (pluginName == nullptr || key == nullptr) {
-        return 0;
-    }
-
+std::int64_t GetInt(VoidcordPluginHandle hPlugin, const char* key) {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const std::string plugin(pluginName);
-    PluginSettingsStore& store = g_stores[plugin];
-    if (!store.Loaded) {
-        LoadValuesFromDiskLocked(plugin, store);
-    }
-
-    const std::unordered_map<std::string, std::string>::const_iterator it = store.Values.find(key);
-    if (it == store.Values.end()) {
-        return 0;
-    }
-
-    const std::string& val = it->second;
-    if (outBuf != nullptr && outBufSize > val.size()) {
-        std::memcpy(outBuf, val.c_str(), val.size() + 1);
-    }
-    return val.size();
+    return std::strtoll(LookupLocked(&hPlugin->Settings, key), nullptr, 10);
 }
 
-bool Set(const char* pluginName, const char* key, const char* value) {
-    if (pluginName == nullptr || pluginName[0] == '\0' ||
-        key == nullptr || key[0] == '\0' || value == nullptr) {
-        return false;
-    }
+std::size_t GetString(VoidcordPluginHandle hPlugin, const char* key, char* outBuf, std::size_t outBufSize) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const char* value = LookupLocked(&hPlugin->Settings, key);
+    const std::size_t length = std::strlen(value);
+    if (outBuf && outBufSize > length) std::memcpy(outBuf, value, length + 1);
+    return length;
+}
 
-    std::unique_lock lock(g_mutex);
-    const std::string plugin(pluginName);
-    PluginSettingsStore& store = g_stores[plugin];
-    if (!store.Loaded) {
-        LoadValuesFromDiskLocked(plugin, store);
-    }
-
-    auto [entry, added] = store.Values.try_emplace(key);
+bool Set(VoidcordPluginHandle hPlugin, const char* key, const char* value) {
+    if (!key || !*key || !value) return false;
+    std::unique_lock<std::mutex> lock(g_mutex);
+    Store* store = &hPlugin->Settings;
+    const std::pair<SettingValues::iterator, bool> insertion = store->Values.try_emplace(key);
+    const SettingValues::iterator entry = insertion.first;
+    const bool added = insertion.second;
     if (!added && entry->second == value) return true;
     std::string previous = std::exchange(entry->second, value);
-    if (!SaveValuesToDiskLocked(plugin, store)) {
-        if (added) store.Values.erase(entry);
+    if (!SaveValuesToDiskLocked(hPlugin->Id, *store)) {
+        if (added) store->Values.erase(entry);
         else entry->second = std::move(previous);
         return false;
     }
     lock.unlock();
-    Notify(plugin, key);
+    Notify(hPlugin->Id, key);
     return true;
 }
 
-bool Subscribe(std::uint32_t owner, const char* pluginName, VoidcordSettingChangedFn callback, void* userData) {
-    if (!owner || !pluginName || !*pluginName || !callback) return false;
-    std::lock_guard lock(g_callbackMutex);
-    g_subscriptions.push_back({owner, pluginName, callback, userData});
+bool Subscribe(VoidcordPluginHandle hPlugin, VoidcordSettingChangedFn callback, void* userData) {
+    if (!callback) return false;
+    std::lock_guard<std::recursive_mutex> lock(g_callbackMutex);
+    g_subscriptions.push_back({hPlugin, callback, userData});
     return true;
 }
 
-void UnregisterByOwner(std::uint32_t owner) {
-    std::lock_guard lock(g_callbackMutex);
-    std::erase_if(g_subscriptions, [owner](const auto& sub) { return sub.owner == owner; });
+void UnregisterByOwner(VoidcordPluginHandle hPlugin) {
+    std::lock_guard<std::recursive_mutex> lock(g_callbackMutex);
+    std::erase_if(g_subscriptions, [hPlugin](const Subscription& sub) { return sub.Owner == hPlugin; });
 }
 
 } // namespace voidcord::Settings

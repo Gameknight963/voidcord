@@ -2,6 +2,7 @@
 
 #include "hook.hpp"
 #include "log.hpp"
+#include "plugins.hpp"
 
 #include <Windows.h>
 #include <algorithm>
@@ -34,7 +35,7 @@ static_assert(offsetof(ObserveThunk, ObserveFn) == 0x18);
 static_assert(offsetof(ObserveThunk, OriginalFn) == 0x20);
 
 struct InterceptorEntry {
-    std::uint32_t OwnerId = 0;
+    VoidcordPluginHandle Owner = nullptr;
     VoidcordHttpInterceptorFn Callback = nullptr;
     void* UserData = nullptr;
 };
@@ -122,7 +123,7 @@ void InterceptRequest(void* /*self*/, void* req) {
     view.UrlLen = url.size();
 
     for (const InterceptorEntry& entry : snapshot) {
-        if (entry.Callback(&view, entry.UserData) == VOIDCORD_HTTP_DROP) {
+        if (entry.Callback(Plugins::GetHostApi(), entry.Owner, &view, entry.UserData) == VOIDCORD_HTTP_DROP) {
             *lenSlot = 0;
             return;
         }
@@ -250,26 +251,26 @@ bool IsInstalled() {
     return g_installed;
 }
 
-bool RegisterInterceptor(std::uint32_t ownerId, VoidcordHttpInterceptorFn callback, void* userData) {
+bool RegisterInterceptor(VoidcordPluginHandle hPlugin, VoidcordHttpInterceptorFn callback, void* userData) {
     if (callback == nullptr) {
         return false;
     }
     std::lock_guard<std::mutex> lock(g_interceptorsMutex);
     g_interceptors.push_back(InterceptorEntry{
-        .OwnerId = ownerId,
+        .Owner = hPlugin,
         .Callback = callback,
         .UserData = userData,
     });
     return true;
 }
 
-void UnregisterByOwner(std::uint32_t ownerId) {
+void UnregisterByOwner(VoidcordPluginHandle hPlugin) {
     {
         std::lock_guard<std::mutex> lock(g_interceptorsMutex);
         g_interceptors.erase(
             std::remove_if(g_interceptors.begin(), g_interceptors.end(),
-                [ownerId](const InterceptorEntry& entry) {
-                    return entry.OwnerId == ownerId;
+                [hPlugin](const InterceptorEntry& entry) {
+                    return entry.Owner == hPlugin;
                 }),
             g_interceptors.end());
     }

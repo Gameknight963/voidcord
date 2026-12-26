@@ -10,10 +10,10 @@ namespace voidcord::Gateway {
 bool Install(const Pe::Image& image);
 std::size_t HookedEventCount();
 bool RegisterInterceptor(
-    std::uint32_t ownerId,
+    VoidcordPluginHandle hPlugin,
     const char* eventName,
     VoidcordGatewayInterceptorFn callback,
     void* userData);
-void UnregisterByOwner(std::uint32_t ownerId);
+void UnregisterByOwner(VoidcordPluginHandle hPlugin);
 
 } // namespace voidcord::Gateway

@@ -1,6 +1,7 @@
 #include "gateway.hpp"
 
 #include "log.hpp"
+#include "plugins.hpp"
 #include "patch.hpp"
 
 #include <Windows.h>
@@ -48,7 +49,7 @@ struct RegistryRecord {
 };
 
 struct InterceptorEntry {
-    std::uint32_t OwnerId = 0;
+    VoidcordPluginHandle Owner = nullptr;
     std::string EventName; // empty or "*" matches all events
     VoidcordGatewayInterceptorFn Callback = nullptr;
     void* UserData = nullptr;
@@ -152,7 +153,7 @@ void GatewayDetour(
             if (!matches) {
                 continue;
             }
-            if (entry.Callback(&view, entry.UserData) == VOIDCORD_GATEWAY_DROP) {
+            if (entry.Callback(Plugins::GetHostApi(), entry.Owner, &view, entry.UserData) == VOIDCORD_GATEWAY_DROP) {
                 shouldDrop = true;
                 break;
             }
@@ -367,7 +368,7 @@ std::size_t HookedEventCount() {
 }
 
 bool RegisterInterceptor(
-    std::uint32_t ownerId,
+    VoidcordPluginHandle hPlugin,
     const char* eventName,
     VoidcordGatewayInterceptorFn callback,
     void* userData) {
@@ -376,7 +377,7 @@ bool RegisterInterceptor(
     }
     std::lock_guard<std::mutex> lock(g_interceptorsMutex);
     g_interceptors.push_back(InterceptorEntry{
-        .OwnerId = ownerId,
+        .Owner = hPlugin,
         .EventName = eventName != nullptr ? std::string(eventName) : std::string(),
         .Callback = callback,
         .UserData = userData,
@@ -384,13 +385,13 @@ bool RegisterInterceptor(
     return true;
 }
 
-void UnregisterByOwner(std::uint32_t ownerId) {
+void UnregisterByOwner(VoidcordPluginHandle hPlugin) {
     {
         std::lock_guard<std::mutex> lock(g_interceptorsMutex);
         g_interceptors.erase(
             std::remove_if(g_interceptors.begin(), g_interceptors.end(),
-                [ownerId](const InterceptorEntry& entry) {
-                    return entry.OwnerId == ownerId;
+                [hPlugin](const InterceptorEntry& entry) {
+                    return entry.Owner == hPlugin;
                 }),
             g_interceptors.end());
     }

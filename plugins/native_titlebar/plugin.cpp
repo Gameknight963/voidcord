@@ -13,6 +13,8 @@
 #include <vector>
 #include "actions.hpp"
 
+namespace vc = voidcord;
+
 namespace {
 
 using WindowControlsFn = void* (*)(void* outOpt, void* window, void* cx);
@@ -20,14 +22,12 @@ using TitleBarHeightFn = float (*)(void* window, void* cx);
 using AppTitleBarRenderFn = void* (*)(void* outElem, void* self, std::uint32_t flags, void* window, void* cx);
 using EmptyStatefulDivFn = void* (*)(void* outElem, const char* idPtr, std::size_t idLen);
 
-const VoidcordHostApi* g_rawApi = nullptr;
 constexpr const char* kButtonKeys[] = { "back", "forward", "inbox", "help" };
 
 unsigned ButtonMask() {
-    const voidcord::Sdk::HostApi api(g_rawApi);
     unsigned mask = 0;
     for (int i = 0; i < buttonCount; ++i) {
-        if (api.GetSettingBool("native_titlebar", kButtonKeys[i], false)) mask |= 1u << i;
+        if (vc::GetSettingBool(kButtonKeys[i])) mask |= 1u << i;
     }
     return mask;
 }
@@ -35,7 +35,6 @@ unsigned ButtonMask() {
 constexpr const char* kModeHideStrip = "Hide entire strip";
 constexpr const char* kModeHideControls = "Hide window controls only";
 constexpr const char* kModeKeep = "Keep Discord titlebar";
-
 
 WindowControlsFn g_origWindowControls = nullptr;
 TitleBarHeightFn g_origTitleBarHeight = nullptr;
@@ -52,11 +51,7 @@ enum class TitleBarMode {
 };
 
 TitleBarMode CurrentMode() {
-    if (g_rawApi == nullptr) {
-        return TitleBarMode::HideStrip;
-    }
-    const voidcord::Sdk::HostApi api(g_rawApi);
-    const std::string val = api.GetSettingString("native_titlebar", "mode", kModeHideStrip);
+    const std::string val = vc::GetSettingString("mode");
     if (val == kModeHideControls) {
         return TitleBarMode::HideControlsOnly;
     }
@@ -75,7 +70,7 @@ void* WindowControlsDetour(void* outOpt, void* window, void* cx) {
 }
 
 float TitleBarHeightDetour(void* window, void* cx) {
-    const auto mode = CurrentMode();
+    const TitleBarMode mode = CurrentMode();
     if (mode == TitleBarMode::HideStrip) {
         return 0.0f;
     }
@@ -83,16 +78,16 @@ float TitleBarHeightDetour(void* window, void* cx) {
 }
 
 void* AppTitleBarRenderDetour(void* outElem, void* self, std::uint32_t flags, void* window, void* cx) {
-    const auto mode = CurrentMode();
+    const TitleBarMode mode = CurrentMode();
     static std::atomic<unsigned> showing{ 0 };
     const unsigned mask = ButtonMask();
     if (g_pending != Button::None) {
-        const auto index = static_cast<size_t>(g_pending);
+        const size_t index = static_cast<size_t>(g_pending);
         g_pending = Button::None;
         if ((mask & (1u << index)) && g_actions.dispatch) {
             void* app = *static_cast<void**>(cx);
             g_actions.dispatch(window, 1, g_actions.tables[index], app);
-            voidcord::Sdk::HostApi(g_rawApi).Log(std::string("native-titlebar: dispatched ") + std::string(Actions::names[index]));
+            vc::Log(std::string("native-titlebar: dispatched ") + std::string(Actions::names[index]));
         }
     }
     if (showing.exchange(mask) != mask) {
@@ -107,16 +102,14 @@ void* AppTitleBarRenderDetour(void* outElem, void* self, std::uint32_t flags, vo
 
 // Extracts the `div().id("title-bar")` constructor RVA from inside AppTitleBar::render
 // using Zydis: `LEA ..., [rip + "title-bar"]` -> `PUSH 9` -> `CALL div_with_id`.
-std::optional<std::uint32_t> ExtractEmptyStatefulDiv(
-    const voidcord::Sdk::HostApi& api,
-    std::uint32_t fnBeginRva) {
-    const std::optional<VoidcordFunctionRange> fn = api.FindFunctionExact(fnBeginRva);
+std::optional<std::uint32_t> ExtractEmptyStatefulDiv(std::uint32_t fnBeginRva) {
+    const std::optional<VoidcordFunctionRange> fn = vc::FindFunctionExact(fnBeginRva);
     if (!fn.has_value()) {
         return std::nullopt;
     }
 
-    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(api.HostBase());
-    const std::vector<VoidcordDecodedInsn> insns = api.DecodeRange(fn->BeginRva, fn->EndRva);
+    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(vc::HostBase());
+    const std::vector<VoidcordDecodedInsn> insns = vc::DecodeRange(fn->BeginRva, fn->EndRva);
 
     for (std::size_t i = 0; i < insns.size(); ++i) {
         const VoidcordDecodedInsn& lea = insns[i];
@@ -142,19 +135,17 @@ std::optional<std::uint32_t> ExtractEmptyStatefulDiv(
     return std::nullopt;
 }
 
-std::optional<std::uint32_t> LocateWindowControls(const voidcord::Sdk::HostApi& api) {
-    const std::vector<std::uint32_t> hitsVec = api.FindData("window-controls");
+std::optional<std::uint32_t> LocateWindowControls() {
+    const std::vector<std::uint32_t> hitsVec = vc::FindData("window-controls");
     if (hitsVec.empty()) {
         return std::nullopt;
     }
     const std::unordered_set<std::uint32_t> hits(hitsVec.begin(), hitsVec.end());
 
-    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(api.HostBase());
-    const std::size_t sectionCount = g_rawApi->GetSectionCount();
+    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(vc::HostBase());
 
-    for (std::size_t s = 0; s < sectionCount; ++s) {
-        VoidcordSection sec{};
-        if (!g_rawApi->GetSection(s, &sec) || !sec.Executable || sec.Size < 7) {
+    for (const VoidcordSection sec : vc::Sections()) {
+        if (!sec.Executable || sec.Size < 7) {
             continue;
         }
         const std::uint32_t start = sec.Rva;
@@ -172,13 +163,13 @@ std::optional<std::uint32_t> LocateWindowControls(const voidcord::Sdk::HostApi& 
                     continue;
                 }
 
-                const std::optional<VoidcordFunctionRange> fn = api.FindFunction(rva);
+                const std::optional<VoidcordFunctionRange> fn = vc::FindFunction(rva);
                 if (!fn.has_value()) {
                     continue;
                 }
 
                 // Verify with Zydis that this was a genuine instruction boundary.
-                const std::vector<VoidcordDecodedInsn> insns = api.DecodeRange(fn->BeginRva, fn->EndRva);
+                const std::vector<VoidcordDecodedInsn> insns = vc::DecodeRange(fn->BeginRva, fn->EndRva);
                 for (const VoidcordDecodedInsn& insn : insns) {
                     if (insn.Kind == VOIDCORD_OP_LEA && insn.HasTarget != 0 && hits.find(insn.TargetRva) != hits.end()) {
                         return fn->BeginRva;
@@ -190,18 +181,18 @@ std::optional<std::uint32_t> LocateWindowControls(const voidcord::Sdk::HostApi& 
     return std::nullopt;
 }
 
-bool FunctionLoadsFloat32(const voidcord::Sdk::HostApi& api, std::uint32_t fnBeginRva) {
-    const std::optional<VoidcordFunctionRange> fn = api.FindFunctionExact(fnBeginRva);
+bool FunctionLoadsFloat32(std::uint32_t fnBeginRva) {
+    const std::optional<VoidcordFunctionRange> fn = vc::FindFunctionExact(fnBeginRva);
     if (!fn.has_value()) {
         return false;
     }
 
     static constexpr std::uint32_t kFloat32Bits = 0x42000000u; // 32.0f
-    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(api.HostBase());
-    const std::vector<VoidcordDecodedInsn> insns = api.DecodeRange(fn->BeginRva, fn->EndRva);
+    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(vc::HostBase());
+    const std::vector<VoidcordDecodedInsn> insns = vc::DecodeRange(fn->BeginRva, fn->EndRva);
     for (const VoidcordDecodedInsn& insn : insns) {
         if (insn.Kind != VOIDCORD_OP_CALL && insn.Kind != VOIDCORD_OP_JMP &&
-            insn.HasTarget != 0 && !api.IsExecutableRva(insn.TargetRva)) {
+            insn.HasTarget != 0 && !vc::IsExecutableRva(insn.TargetRva)) {
             std::uint32_t bits = 0;
             std::memcpy(&bits, base + insn.TargetRva, sizeof(bits));
             if (bits == kFloat32Bits) {
@@ -216,33 +207,32 @@ bool FunctionLoadsFloat32(const voidcord::Sdk::HostApi& api, std::uint32_t fnBeg
 // following any tail-jump, to find the base title_bar_height() -> f32 function
 // that loads 32.0f.
 std::optional<std::uint32_t> LocateTitleBarHeight(
-    const voidcord::Sdk::HostApi& api,
     std::uint32_t windowControlsRva) {
-    const std::optional<VoidcordFunctionRange> fn = api.FindFunctionExact(windowControlsRva);
+    const std::optional<VoidcordFunctionRange> fn = vc::FindFunctionExact(windowControlsRva);
     if (!fn.has_value()) {
         return std::nullopt;
     }
 
-    const std::vector<VoidcordDecodedInsn> insns = api.DecodeRange(fn->BeginRva, fn->EndRva);
+    const std::vector<VoidcordDecodedInsn> insns = vc::DecodeRange(fn->BeginRva, fn->EndRva);
     for (const VoidcordDecodedInsn& insn : insns) {
         if (insn.Kind != VOIDCORD_OP_CALL || insn.HasTarget == 0) {
             continue;
         }
 
         const std::uint32_t calleeRva = insn.TargetRva;
-        if (FunctionLoadsFloat32(api, calleeRva)) {
+        if (FunctionLoadsFloat32(calleeRva)) {
             return calleeRva;
         }
 
-        const std::optional<VoidcordFunctionRange> calleeFn = api.FindFunctionExact(calleeRva);
+        const std::optional<VoidcordFunctionRange> calleeFn = vc::FindFunctionExact(calleeRva);
         if (!calleeFn.has_value()) {
             continue;
         }
-        const std::vector<VoidcordDecodedInsn> calleeInsns = api.DecodeRange(calleeFn->BeginRva, calleeFn->EndRva);
+        const std::vector<VoidcordDecodedInsn> calleeInsns = vc::DecodeRange(calleeFn->BeginRva, calleeFn->EndRva);
         for (const VoidcordDecodedInsn& ci : calleeInsns) {
             if (ci.Kind == VOIDCORD_OP_JMP && ci.HasTarget != 0 &&
                 (ci.TargetRva < calleeFn->BeginRva || ci.TargetRva >= calleeFn->EndRva)) {
-                if (FunctionLoadsFloat32(api, ci.TargetRva)) {
+                if (FunctionLoadsFloat32(ci.TargetRva)) {
                     return ci.TargetRva;
                 }
             }
@@ -251,19 +241,17 @@ std::optional<std::uint32_t> LocateTitleBarHeight(
     return std::nullopt;
 }
 
-std::optional<std::uint32_t> LocateAppTitleBar(const voidcord::Sdk::HostApi& api) {
-    const std::vector<std::uint32_t> hitsVec = api.FindData("title-bar");
+std::optional<std::uint32_t> LocateAppTitleBar() {
+    const std::vector<std::uint32_t> hitsVec = vc::FindData("title-bar");
     if (hitsVec.empty()) {
         return std::nullopt;
     }
     const std::unordered_set<std::uint32_t> hits(hitsVec.begin(), hitsVec.end());
 
-    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(api.HostBase());
-    const std::size_t sectionCount = g_rawApi->GetSectionCount();
+    const std::uint8_t* base = reinterpret_cast<const std::uint8_t*>(vc::HostBase());
 
-    for (std::size_t s = 0; s < sectionCount; ++s) {
-        VoidcordSection sec{};
-        if (!g_rawApi->GetSection(s, &sec) || !sec.Executable || sec.Size < 24) {
+    for (const VoidcordSection sec : vc::Sections()) {
+        if (!sec.Executable || sec.Size < 24) {
             continue;
         }
         const std::uint32_t start = sec.Rva;
@@ -278,8 +266,8 @@ std::optional<std::uint32_t> LocateAppTitleBar(const voidcord::Sdk::HostApi& api
                     continue;
                 }
 
-                const std::optional<VoidcordFunctionRange> fn = api.FindFunction(rva);
-                if (fn.has_value() && ExtractEmptyStatefulDiv(api, fn->BeginRva).has_value()) {
+                const std::optional<VoidcordFunctionRange> fn = vc::FindFunction(rva);
+                if (fn.has_value() && ExtractEmptyStatefulDiv(fn->BeginRva).has_value()) {
                     return fn->BeginRva;
                 }
             }
@@ -297,7 +285,7 @@ float g_inboxGap = 0;
 void OpenInboxDetour(void* workspace, float right, float top, void* window, void* cx) {
     // Without the GPUI button Phoenix falls back to a position below the
     // channel header. The native caption ends at the client origin.
-    const auto mode = CurrentMode();
+    const TitleBarMode mode = CurrentMode();
     if (mode == TitleBarMode::HideStrip) {
         top = g_uiScale() * g_inboxGap;
     }
@@ -307,64 +295,63 @@ void OpenInboxDetour(void* workspace, float right, float top, void* window, void
 // The Inbox opener passes two scalar coordinates and then registers the
 // title-bar-inbox anchor. Recover the normal gap from that helper's scale
 // call and scalar multiply, so zoom follows Phoenix's own layout.
-bool ResolveInboxGap(const voidcord::Sdk::HostApi& api, uint32_t opener) {
-    const auto fn = api.FindFunctionExact(opener);
+bool ResolveInboxGap(uint32_t opener) {
+    const std::optional<VoidcordFunctionRange> fn = vc::FindFunctionExact(opener);
     if (!fn) return false;
-    const auto anchors = api.FindData("title-bar-inbox");
-    const auto inbox = api.FindData("inbox");
+    const std::vector<uint32_t> anchors = vc::FindData("title-bar-inbox");
+    const std::vector<uint32_t> inbox = vc::FindData("inbox");
     bool foundInbox = false;
-    for (const auto& op : api.DecodeRange(fn->BeginRva, fn->EndRva)) {
+    for (const VoidcordDecodedInsn& op : vc::DecodeRange(fn->BeginRva, fn->EndRva)) {
         if (!op.HasTarget) continue;
         if (op.Kind == VOIDCORD_OP_LEA && std::find(inbox.begin(), inbox.end(), op.TargetRva) != inbox.end())
             foundInbox = true;
         if (!foundInbox || op.Kind != VOIDCORD_OP_CALL) continue;
-        const auto helper = api.FindFunctionExact(op.TargetRva);
+        const std::optional<VoidcordFunctionRange> helper = vc::FindFunctionExact(op.TargetRva);
         if (!helper) continue;
-        const auto code = api.DecodeRange(helper->BeginRva, helper->EndRva);
+        const std::vector<VoidcordDecodedInsn> code = vc::DecodeRange(helper->BeginRva, helper->EndRva);
         bool anchor = false;
         for (size_t i = 0; i + 1 < code.size(); ++i) {
-            const auto& insn = code[i];
+            const VoidcordDecodedInsn& insn = code[i];
             if (insn.Kind == VOIDCORD_OP_LEA && insn.HasTarget &&
                 std::find(anchors.begin(), anchors.end(), insn.TargetRva) != anchors.end()) anchor = true;
-            const auto& mul = code[i + 1];
+            const VoidcordDecodedInsn& mul = code[i + 1];
             if (!anchor || insn.Kind != VOIDCORD_OP_CALL || !insn.HasTarget ||
-                !api.IsExecutableRva(insn.TargetRva) || !mul.HasTarget || mul.Length != 8 ||
-                memcmp(api.Ptr(mul.Rva), "\xf3\x0f\x59\x05", 4) != 0 || api.IsExecutableRva(mul.TargetRva)) continue;
+                !vc::IsExecutableRva(insn.TargetRva) || !mul.HasTarget || mul.Length != 8 ||
+                memcmp(vc::Ptr(mul.Rva), "\xf3\x0f\x59\x05", 4) != 0 || vc::IsExecutableRva(mul.TargetRva)) continue;
             float gap;
-            memcpy(&gap, api.Ptr(mul.TargetRva), sizeof(gap));
+            memcpy(&gap, vc::Ptr(mul.TargetRva), sizeof(gap));
             if (!(gap > 0 && gap < 32)) return false;
             g_inboxGap = gap;
-            g_uiScale = reinterpret_cast<UiScaleFn>(api.Ptr(insn.TargetRva));
+            g_uiScale = reinterpret_cast<UiScaleFn>(vc::Ptr(insn.TargetRva));
             return true;
         }
     }
     return false;
 }
 
-std::optional<uint32_t> LocateInboxOpener(const voidcord::Sdk::HostApi& api) {
-    const auto hits = api.FindData("inbox");
+std::optional<uint32_t> LocateInboxOpener() {
+    const std::vector<uint32_t> hits = vc::FindData("inbox");
     const std::unordered_set<uint32_t> ids(hits.begin(), hits.end());
-    for (size_t s = 0; s < g_rawApi->GetSectionCount(); ++s) {
-        VoidcordSection sec{};
-        if (!g_rawApi->GetSection(s, &sec) || !sec.Executable || sec.Size < 7) continue;
-        const auto data = api.Ptr(sec.Rva);
+    for (const VoidcordSection sec : vc::Sections()) {
+        if (!sec.Executable || sec.Size < 7) continue;
+        const uint8_t* data = vc::Ptr(sec.Rva);
         for (uint32_t i = 0; i <= sec.Size - 7; ++i) {
-            const auto p = data + i;
+            const uint8_t* p = data + i;
             if (*p != 0x48 || p[1] != 0x8d || p[2] != 0x15) continue;
             int32_t disp;
             memcpy(&disp, p + 3, sizeof(disp));
             if (!ids.contains(sec.Rva + i + 7 + disp)) continue;
-            const auto fn = api.FindFunction(sec.Rva + i);
+            const std::optional<VoidcordFunctionRange> fn = vc::FindFunction(sec.Rva + i);
             if (!fn) continue;
-            const auto code = api.DecodeRange(fn->BeginRva, fn->EndRva);
+            const std::vector<VoidcordDecodedInsn> code = vc::DecodeRange(fn->BeginRva, fn->EndRva);
             bool first = false, second = false;
-            for (const auto& op : code) {
+            for (const VoidcordDecodedInsn& op : code) {
                 if (op.Kind == VOIDCORD_OP_CALL) break;
                 if (op.Length != 3) continue;
-                first |= memcmp(api.Ptr(op.Rva), "\x0f\x28\xf9", 3) == 0;
-                second |= memcmp(api.Ptr(op.Rva), "\x0f\x28\xf2", 3) == 0;
+                first |= memcmp(vc::Ptr(op.Rva), "\x0f\x28\xf9", 3) == 0;
+                second |= memcmp(vc::Ptr(op.Rva), "\x0f\x28\xf2", 3) == 0;
             }
-            if (first && second && ResolveInboxGap(api, fn->BeginRva)) return fn->BeginRva;
+            if (first && second && ResolveInboxGap(fn->BeginRva)) return fn->BeginRva;
         }
     }
     return std::nullopt;
@@ -448,10 +435,7 @@ BOOL CALLBACK EnumWindowsProc(HWND hwnd, LPARAM) {
         0, 0, 0, 0,
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
 
-    if (g_rawApi != nullptr) {
-        const voidcord::Sdk::HostApi api(g_rawApi);
-        api.Log("native-titlebar: attached to main Zed::Window");
-    }
+    vc::Log("native-titlebar: attached to main Zed::Window");
     return FALSE; // Stop enumerating once the main window is attached.
 }
 
@@ -468,36 +452,26 @@ DWORD WINAPI AttachMainWindowThreadProc(LPVOID) {
 
 } // namespace
 
-extern "C" VOIDCORD_PLUGIN_EXPORT void voidcord_plugin_info(VoidcordPluginInfo* outInfo) {
-    outInfo->Name = "Native Titlebar";
-    outInfo->Version = "0.1.0";
-    outInfo->Description = "Restores the native Windows titlebar and hides Discord's custom titlebar";
-    outInfo->Flags = VOIDCORD_PLUGIN_NONE;
-}
+VOIDCORD_PLUGIN_METADATA = {
+    .Id = "native_titlebar",
+    .Name = "Native Titlebar",
+    .Version = "0.1.0",
+    .Description = "Restores the native Windows titlebar and hides Discord's custom titlebar",
+    .Flags = VOIDCORD_PLUGIN_NONE,
+};
 
-extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostApi* rawApi) {
-    const voidcord::Sdk::HostApi api(rawApi);
-    if (!api.IsCompatible(5)) {
-        return false;
-    }
+bool VoidcordPluginInit() {
+    vc::Log(g_actions.Resolve() ? "native-titlebar: resolved GPUI actions" : "native-titlebar: missing GPUI actions");
 
-    g_rawApi = rawApi;
-    api.Log(g_actions.Resolve(rawApi) ? "native-titlebar: resolved GPUI actions" : "native-titlebar: missing GPUI actions");
-
-    const auto previous = api.GetSettingString("native_titlebar", "mode", "");
+    const std::string previous = vc::GetSettingString("mode");
     const bool legacyButtons = previous == "Show buttons in native titlebar";
     static constexpr const char* kChoices[] = {
         kModeHideStrip,
         kModeHideControls,
         kModeKeep,
     };
-    api.DefineChoice(
-        "native_titlebar",
-        "mode",
-        "Discord titlebar",
-        "Choose which parts of Discord's own titlebar to keep.",
-        kModeHideStrip,
-        kChoices);
+    vc::DefineChoice("mode", "Discord titlebar", kModeHideStrip, kChoices,
+                     "Choose which parts of Discord's own titlebar to keep.");
     constexpr const char* labels[] = { "Back", "Forward", "Inbox", "Help" };
     constexpr const char* descriptions[] = {
         "Show Back in the Windows titlebar.",
@@ -508,55 +482,55 @@ extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostAp
     for (int i = 0; i < buttonCount; ++i) {
         // Preserve existing installations that opted out of native buttons.
         if (!previous.empty() && !legacyButtons &&
-            api.GetSettingString("native_titlebar", kButtonKeys[i], "").empty()) {
-            api.SetSetting("native_titlebar", kButtonKeys[i], "0");
+            vc::GetSettingString(kButtonKeys[i]).empty()) {
+            vc::SetSetting(kButtonKeys[i], "0");
         }
-        api.DefineBool("native_titlebar", kButtonKeys[i], labels[i], descriptions[i], true);
+        vc::DefineBool(kButtonKeys[i], labels[i], true, descriptions[i]);
     }
-    if (legacyButtons) api.SetSetting("native_titlebar", "mode", kModeHideStrip);
+    if (legacyButtons) vc::SetSetting("mode", kModeHideStrip);
 
-    const std::optional<std::uint32_t> controlsRva = api.ResolveRva("titlebar.window_controls", 1, [&api]() {
-        return LocateWindowControls(api);
+    const std::optional<std::uint32_t> controlsRva = vc::ResolveRva("titlebar.window_controls", 1, []() {
+        return LocateWindowControls();
     });
     if (controlsRva.has_value()) {
-        if (api.HookFunction(*controlsRva, &WindowControlsDetour, &g_origWindowControls)) {
-            api.Log("native-titlebar: hooked window-controls");
+        if (vc::HookFunction(*controlsRva, &WindowControlsDetour, &g_origWindowControls)) {
+            vc::Log("native-titlebar: hooked window-controls");
         }
 
-        const std::optional<std::uint32_t> heightRva = api.ResolveRva("titlebar.height", 1, [&api, controlsRva]() {
-            return LocateTitleBarHeight(api, *controlsRva);
+        const std::optional<std::uint32_t> heightRva = vc::ResolveRva("titlebar.height", 1, [controlsRva]() {
+            return LocateTitleBarHeight(*controlsRva);
         });
         if (heightRva.has_value()) {
-            if (api.HookFunction(*heightRva, &TitleBarHeightDetour, &g_origTitleBarHeight)) {
-                api.Log("native-titlebar: hooked title_bar_height");
+            if (vc::HookFunction(*heightRva, &TitleBarHeightDetour, &g_origTitleBarHeight)) {
+                vc::Log("native-titlebar: hooked title_bar_height");
             }
         }
     }
 
-    const std::optional<std::uint32_t> appBarRva = api.ResolveRva("titlebar.app_render", 1, [&api]() {
-        return LocateAppTitleBar(api);
+    const std::optional<std::uint32_t> appBarRva = vc::ResolveRva("titlebar.app_render", 1, []() {
+        return LocateAppTitleBar();
     });
     if (appBarRva.has_value()) {
-        const std::optional<std::uint32_t> divCtorRva = ExtractEmptyStatefulDiv(api, *appBarRva);
+        const std::optional<std::uint32_t> divCtorRva = ExtractEmptyStatefulDiv(*appBarRva);
         if (divCtorRva.has_value()) {
-            g_emptyStatefulDiv = reinterpret_cast<EmptyStatefulDivFn>(api.HostBase() + *divCtorRva);
-            if (api.HookFunction(*appBarRva, &AppTitleBarRenderDetour, &g_origAppTitleBarRender)) {
-                api.Log("native-titlebar: hooked AppTitleBar::render");
+            g_emptyStatefulDiv = reinterpret_cast<EmptyStatefulDivFn>(vc::HostBase() + *divCtorRva);
+            if (vc::HookFunction(*appBarRva, &AppTitleBarRenderDetour, &g_origAppTitleBarRender)) {
+                vc::Log("native-titlebar: hooked AppTitleBar::render");
             }
         }
     }
 
-    const auto opener = api.ResolveRva("titlebar.inbox_opener", 1, [&api] { return LocateInboxOpener(api); });
-    if (opener && (g_uiScale || ResolveInboxGap(api, *opener)) &&
-        api.HookFunction(*opener, &OpenInboxDetour, &g_openInbox)) {
-        api.Log("native-titlebar: hooked Inbox placement");
+    const std::optional<uint32_t> opener = vc::ResolveRva("titlebar.inbox_opener", 1, LocateInboxOpener);
+    if (opener && (g_uiScale || ResolveInboxGap(*opener)) &&
+        vc::HookFunction(*opener, &OpenInboxDetour, &g_openInbox)) {
+        vc::Log("native-titlebar: hooked Inbox placement");
     } else {
-        api.Log("native-titlebar: retaining default Inbox placement");
+        vc::Log("native-titlebar: retaining default Inbox placement");
     }
 
     const HANDLE thread = CreateThread(nullptr, 0, &AttachMainWindowThreadProc, nullptr, 0, nullptr);
     if (thread == nullptr) {
-        api.Log("native-titlebar: failed to start window attach thread");
+        vc::Log("native-titlebar: failed to start window attach thread");
         return false;
     }
     CloseHandle(thread);

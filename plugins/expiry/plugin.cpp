@@ -8,6 +8,8 @@
 #include <optional>
 #include <vector>
 
+namespace vc = voidcord;
+
 namespace {
 
 constexpr std::uint32_t ExpiryMs = 14u * 86'400'000u;
@@ -40,10 +42,10 @@ bool ContainsU32(const std::uint8_t* data, std::uint32_t len, std::uint32_t valu
     return false;
 }
 
-std::optional<std::uint32_t> LocateBuildExpiry(const voidcord::Sdk::HostApi& api) {
+std::optional<std::uint32_t> LocateBuildExpiry() {
     std::vector<std::uint32_t> candidates;
 
-    const std::vector<VoidcordSection> sections = api.Sections();
+    const std::vector<VoidcordSection> sections = vc::Sections();
     for (const VoidcordSection& sec : sections) {
         if (!sec.Executable || sec.Size < 16) {
             continue;
@@ -68,9 +70,9 @@ std::optional<std::uint32_t> LocateBuildExpiry(const voidcord::Sdk::HostApi& api
                     continue;
                 }
                 const std::uint32_t entryRva = sec.Rva + pos;
-                const std::optional<VoidcordDecodedInsn> first = api.DecodeOne(entryRva, 4);
+                const std::optional<VoidcordDecodedInsn> first = vc::DecodeOne(entryRva, 4);
                 const std::optional<VoidcordDecodedInsn> second =
-                    first.has_value() ? api.DecodeOne(entryRva + first->Length, 8) : std::nullopt;
+                    first.has_value() ? vc::DecodeOne(entryRva + first->Length, 8) : std::nullopt;
                 if (first.has_value() && second.has_value() &&
                     first->Kind == VOIDCORD_OP_XOR &&
                     (first->Flags & VOIDCORD_INSN_DST_EAX) != 0 &&
@@ -93,7 +95,7 @@ std::optional<std::uint32_t> LocateBuildExpiry(const voidcord::Sdk::HostApi& api
         char buf[128]{};
         std::snprintf(buf, sizeof(buf),
             "expiry-plugin: expected 1 build_expiry candidate, matched %zu", candidates.size());
-        api.Log(buf);
+        vc::Log(buf);
         return std::nullopt;
     }
     return candidates[0];
@@ -101,38 +103,34 @@ std::optional<std::uint32_t> LocateBuildExpiry(const voidcord::Sdk::HostApi& api
 
 } // namespace
 
-extern "C" VOIDCORD_PLUGIN_EXPORT void voidcord_plugin_info(VoidcordPluginInfo* outInfo) {
-    outInfo->Name = "Build Expiry";
-    outInfo->Version = "0.1.0";
-    outInfo->Description = "Disables Phoenix 14-day build expiry";
-    outInfo->Flags = VOIDCORD_PLUGIN_NONE;
-}
+VOIDCORD_PLUGIN_METADATA = {
+    .Id = "expiry",
+    .Name = "Build Expiry",
+    .Version = "0.1.0",
+    .Description = "Disables Phoenix 14-day build expiry",
+    .Flags = VOIDCORD_PLUGIN_NONE,
+};
 
-extern "C" VOIDCORD_PLUGIN_EXPORT bool voidcord_plugin_init(const VoidcordHostApi* rawApi) {
-    const voidcord::Sdk::HostApi api(rawApi);
-    if (!api.IsCompatible()) {
-        return false;
-    }
-
-    const std::optional<std::uint32_t> expiryRva = api.ResolveRva(
+bool VoidcordPluginInit() {
+    const std::optional<std::uint32_t> expiryRva = vc::ResolveRva(
         "expiry.state", ExpiryLocatorVersion,
-        [&api]() { return LocateBuildExpiry(api); });
+        LocateBuildExpiry);
     if (!expiryRva.has_value()) {
         return false;
     }
 
-    const std::uint8_t* target = api.Ptr(*expiryRva);
+    const std::uint8_t* target = vc::Ptr(*expiryRva);
     char buf[128]{};
     std::snprintf(buf, sizeof(buf),
         "expiry-plugin: state at RVA 0x%X (orig bytes: %02X %02X %02X)",
         *expiryRva, target[0], target[1], target[2]);
-    api.Log(buf);
+    vc::Log(buf);
 
-    if (!api.WriteCode(*expiryRva, ReturnNotExpiring)) {
-        api.Log("expiry-plugin: WriteCode failed");
+    if (!vc::WriteCode(*expiryRva, ReturnNotExpiring)) {
+        vc::Log("expiry-plugin: WriteCode failed");
         return false;
     }
 
-    api.Log("expiry-plugin: patched build_expiry::state (disabled)");
+    vc::Log("expiry-plugin: patched build_expiry::state (disabled)");
     return true;
 }
