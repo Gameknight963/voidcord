@@ -41,7 +41,7 @@ public partial class MainForm
         {
             ComboBox list = new() { DropDownStyle = ComboBoxStyle.DropDown };
             list.Items.AddRange([.. def.Choices]);
-            list.Width = Math.Max(220, def.Choices.Select(s => TextRenderer.MeasureText(s, Font).Width + 40)
+            list.Width = Math.Max(220, def.Choices.Select((string s) => TextRenderer.MeasureText(s, Font).Width + 40)
                 .DefaultIfEmpty().Max());
             input = list;
         }
@@ -63,14 +63,14 @@ public partial class MainForm
             row.Controls.Add(pick);
             row.Controls.Add(new Label { Text = "Alpha", AutoSize = true, Anchor = AnchorStyles.Left });
             row.Controls.Add(alpha);
-            pick.Click += (_, _) =>
+            pick.Click += (object? _, EventArgs _) =>
             {
                 using ColorDialog dialog = new() { FullOpen = true, Color = pick.BackColor };
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
                 input.Text = $"#{dialog.Color.R:X2}{dialog.Color.G:X2}{dialog.Color.B:X2}{rgba & 255:X2}";
                 Commit();
             };
-            alpha.ValueChanged += (_, _) =>
+            alpha.ValueChanged += (object? _, EventArgs _) =>
             {
                 if (updating) return;
                 input.Text = $"#{rgba >> 8:X6}{(byte)alpha.Value:X2}";
@@ -99,7 +99,7 @@ public partial class MainForm
             }
             else
             {
-                valid = def.Choices.Contains(text) || ParseUnsigned(text, out _);
+                valid = def.Choices.Contains(text) || ParseUnsigned(text, out uint _);
                 hint.Text = valid ? "" : "Not saved. Enter a 32-bit unsigned integer in decimal or hex.";
             }
             hint.ForeColor = valid ? SystemColors.GrayText : Color.Firebrick;
@@ -115,14 +115,14 @@ public partial class MainForm
         }
 
         UpdatePreview();
-        input.TextChanged += (_, _) => UpdatePreview();
-        input.Leave += (_, _) => Commit();
-        input.KeyDown += (_, e) =>
+        input.TextChanged += (object? _, EventArgs _) => UpdatePreview();
+        input.Leave += (object? _, EventArgs _) => Commit();
+        input.KeyDown += (object? _, KeyEventArgs e) =>
         {
             if (e.KeyCode == Keys.Enter) Commit();
         };
         if (input is ComboBox combo)
-            combo.SelectedIndexChanged += (_, _) => Commit();
+            combo.SelectedIndexChanged += (object? _, EventArgs _) => Commit();
         return panel;
     }
 }

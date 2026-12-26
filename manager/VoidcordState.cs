@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Reflection.PortableExecutable;
+using System.Text;
 
 namespace Voidcord.Manager;
 
@@ -18,13 +20,56 @@ internal sealed class SettingSchema
 
 internal sealed class PluginEntry
 {
-    public string Stem { get; set; } = string.Empty;
+    public string Id { get; init; } = string.Empty;
     public bool Enabled { get; set; } = true;
     public string Name { get; set; } = string.Empty;
     public string Version { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string Status { get; set; } = "stopped";
     public bool CanUnload { get; set; }
+
+    // Mirror the fixed UTF-8 fields in VoidcordPluginInfo. PEReader never runs DLL code.
+    public static PluginEntry? ReadMetadata(string path)
+    {
+        const int recordSize = 64 + 64 + 32 + 256 + sizeof(uint);
+        try
+        {
+            using FileStream file = new(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using PEReader reader = new(file);
+            if (reader.PEHeaders.CoffHeader.Machine != Machine.Amd64 || !reader.PEHeaders.IsDll)
+                return null;
+
+            PEMemoryBlock section = reader.GetSectionData(".vcinfo");
+            if (section.Length < recordSize) return null;
+            byte[] record = section.GetContent(0, recordSize).ToArray();
+
+            string Field(int offset, int size)
+            {
+                int end = Array.IndexOf(record, (byte)0, offset, size);
+                if (end < 0) throw new BadImageFormatException();
+                return Encoding.UTF8.GetString(record, offset, end - offset);
+            }
+
+            string id = Field(0, 64);
+            if (id.Length == 0 || id[0] == '.' || id[^1] == '.' ||
+                id.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('_' or '-' or '.')))
+                return null;
+
+            string name = Field(64, 64);
+            return new PluginEntry
+            {
+                Id = id.ToLowerInvariant(),
+                Name = name.Length == 0 ? id : name,
+                Version = Field(128, 32),
+                Description = Field(160, 256),
+                CanUnload = (BitConverter.ToUInt32(record, 416) & 1) != 0
+            };
+        }
+        catch (Exception ex) when (ex is IOException or BadImageFormatException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
 }
 
 internal sealed class VoidcordState
@@ -47,14 +92,9 @@ internal sealed class VoidcordState
         {
             foreach (string dllPath in Directory.EnumerateFiles(pluginsDir, "*.dll"))
             {
-                string stem = Path.GetFileNameWithoutExtension(dllPath);
-                entries[stem] = new PluginEntry
-                {
-                    Stem = stem,
-                    Name = stem,
-                    Enabled = enabledMap.GetValueOrDefault(stem, true),
-                    Status = "stopped"
-                };
+                PluginEntry? plugin = PluginEntry.ReadMetadata(dllPath);
+                if (plugin != null && !entries.TryAdd(plugin.Id, plugin))
+                    entries[plugin.Id].Status = "duplicate";
             }
         }
 
@@ -103,37 +143,11 @@ internal sealed class VoidcordState
                         continue;
                     }
 
-                    string stem = rest[..dot];
-                    string field = rest[(dot + 1)..];
-
-                    if (!entries.TryGetValue(stem, out PluginEntry? entry))
+                    if (rest[(dot + 1)..] == "status" &&
+                        entries.TryGetValue(rest[..dot], out PluginEntry? entry) &&
+                        entry.Status != "duplicate")
                     {
-                        entry = new PluginEntry
-                        {
-                            Stem = stem,
-                            Name = stem,
-                            Enabled = enabledMap.GetValueOrDefault(stem, true)
-                        };
-                        entries[stem] = entry;
-                    }
-
-                    switch (field)
-                    {
-                        case "status":
-                            entry.Status = val;
-                            break;
-                        case "name":
-                            entry.Name = val;
-                            break;
-                        case "version":
-                            entry.Version = val;
-                            break;
-                        case "description":
-                            entry.Description = val;
-                            break;
-                        case "can_unload":
-                            entry.CanUnload = val == "1";
-                            break;
+                        entry.Status = val;
                     }
                 }
             }
@@ -145,13 +159,13 @@ internal sealed class VoidcordState
         {
             foreach (PluginEntry entry in entries.Values)
             {
-                entry.Status = "stopped";
+                if (entry.Status != "duplicate") entry.Status = "stopped";
             }
         }
 
-        foreach (PluginEntry entry in entries.Values.OrderBy(p => p.Stem, StringComparer.OrdinalIgnoreCase))
+        foreach (PluginEntry entry in entries.Values.OrderBy(p => p.Id, StringComparer.OrdinalIgnoreCase))
         {
-            entry.Enabled = enabledMap.GetValueOrDefault(entry.Stem, true);
+            entry.Enabled = enabledMap.GetValueOrDefault(entry.Id, true);
             state.Plugins.Add(entry);
         }
 
@@ -192,18 +206,20 @@ internal sealed class VoidcordState
     public static void SavePluginsCfg(string rootDir, IEnumerable<PluginEntry> plugins)
     {
         string cfgPath = Path.Combine(rootDir, "plugins.cfg");
-        List<string> lines = plugins
-            .OrderBy(p => p.Stem, StringComparer.OrdinalIgnoreCase)
-            .Select(p => $"{p.Stem}={(p.Enabled ? '1' : '0')}")
-            .ToList();
+        Dictionary<string, bool> enabled = LoadPluginsCfg(rootDir);
+        foreach (PluginEntry plugin in plugins)
+            enabled[plugin.Id] = plugin.Enabled;
 
-        File.WriteAllLines(cfgPath, lines);
+        IEnumerable<string> lines = enabled.OrderBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(p => $"{p.Key}={(p.Value ? '1' : '0')}");
+        File.WriteAllLines(cfgPath + ".tmp", lines);
+        File.Move(cfgPath + ".tmp", cfgPath, overwrite: true);
     }
 
-    public static List<SettingSchema> LoadPluginSchema(string rootDir, string stem)
+    public static List<SettingSchema> LoadPluginSchema(string rootDir, string id)
     {
         List<SettingSchema> list = [];
-        string schemaPath = Path.Combine(rootDir, "data", stem, "schema.cfg");
+        string schemaPath = Path.Combine(rootDir, "data", id, "schema.cfg");
         if (!File.Exists(schemaPath))
         {
             return list;
@@ -289,10 +305,10 @@ internal sealed class VoidcordState
         return list;
     }
 
-    public static Dictionary<string, string> LoadPluginSettings(string rootDir, string stem)
+    public static Dictionary<string, string> LoadPluginSettings(string rootDir, string id)
     {
         Dictionary<string, string> map = new(StringComparer.Ordinal);
-        string cfgPath = Path.Combine(rootDir, "data", stem, "settings.cfg");
+        string cfgPath = Path.Combine(rootDir, "data", id, "settings.cfg");
         if (!File.Exists(cfgPath))
         {
             return map;
@@ -318,9 +334,11 @@ internal sealed class VoidcordState
         return map;
     }
 
-    public static void SavePluginSettings(string rootDir, string stem, Dictionary<string, string> values)
+    public static void SavePluginSetting(string rootDir, string id, string key, string value)
     {
-        string dir = Path.Combine(rootDir, "data", stem);
+        Dictionary<string, string> values = LoadPluginSettings(rootDir, id);
+        values[key] = value;
+        string dir = Path.Combine(rootDir, "data", id);
         Directory.CreateDirectory(dir);
         string tmpPath = Path.Combine(dir, "settings.cfg.tmp");
         string finalPath = Path.Combine(dir, "settings.cfg");

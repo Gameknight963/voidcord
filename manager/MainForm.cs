@@ -11,7 +11,7 @@ public partial class MainForm : Form
     private bool updatingList_;
     private bool lastRunningState_;
     private bool stateRefreshPending_;
-    private string? selectedStem_;
+    private string? selectedId_;
 
     [LibraryImport("uxtheme.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int SetWindowTheme(nint hwnd, string? pszSubAppName, string? pszSubIdList);
@@ -46,13 +46,16 @@ public partial class MainForm : Form
 
         watcher_.Changed += OnWatchedFileChanged;
         watcher_.Created += OnWatchedFileChanged;
+        watcher_.Deleted += OnWatchedFileChanged;
         watcher_.Renamed += OnWatchedFileChanged;
     }
 
     private void OnWatchedFileChanged(object sender, FileSystemEventArgs e)
     {
         string fileName = Path.GetFileName(e.Name ?? string.Empty);
-        if (!fileName.Equals("voidcord.state", StringComparison.OrdinalIgnoreCase) &&
+        bool pluginDll = fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(Path.GetDirectoryName(e.FullPath), Path.Combine(rootDir_, "plugins"), StringComparison.OrdinalIgnoreCase);
+        if (!pluginDll && !fileName.Equals("voidcord.state", StringComparison.OrdinalIgnoreCase) &&
             !fileName.Equals("plugins.cfg", StringComparison.OrdinalIgnoreCase) &&
             !fileName.Equals("voidcord.log", StringComparison.OrdinalIgnoreCase) &&
             !fileName.Equals("schema.cfg", StringComparison.OrdinalIgnoreCase))
@@ -123,7 +126,7 @@ public partial class MainForm : Form
             for (int i = 0; sameList && i < currentState_.Plugins.Count; i++)
             {
                 if (lvPlugins.Items[i].Tag is not PluginEntry existing ||
-                    !existing.Stem.Equals(currentState_.Plugins[i].Stem, StringComparison.OrdinalIgnoreCase))
+                    !existing.Id.Equals(currentState_.Plugins[i].Id, StringComparison.OrdinalIgnoreCase))
                 {
                     sameList = false;
                 }
@@ -166,8 +169,8 @@ public partial class MainForm : Form
                     item.SubItems.Add(plugin.Version);
                     lvPlugins.Items.Add(item);
 
-                    if (selectedStem_ != null &&
-                        plugin.Stem.Equals(selectedStem_, StringComparison.OrdinalIgnoreCase))
+                    if (selectedId_ != null &&
+                        plugin.Id.Equals(selectedId_, StringComparison.OrdinalIgnoreCase))
                     {
                         itemToSelect = item;
                     }
@@ -198,7 +201,7 @@ public partial class MainForm : Form
     {
         if (lvPlugins.SelectedItems.Count == 0 || lvPlugins.SelectedItems[0].Tag is not PluginEntry plugin)
         {
-            selectedStem_ = null;
+            selectedId_ = null;
             lblPluginName.Text = "No plugin selected";
             lblPluginDesc.Text = "Select a plugin to view its details and settings.";
             lblPluginStatus.Visible = false;
@@ -206,7 +209,7 @@ public partial class MainForm : Form
             return;
         }
 
-        selectedStem_ = plugin.Stem;
+        selectedId_ = plugin.Id;
         lblPluginName.Text = plugin.Name;
 
         lblPluginDesc.Text = string.IsNullOrEmpty(plugin.Description)
@@ -219,9 +222,11 @@ public partial class MainForm : Form
             lblPluginStatus.ForeColor = Color.DarkGoldenrod;
             lblPluginStatus.Visible = true;
         }
-        else if (plugin.Status == "failed")
+        else if (plugin.Status is "failed" or "duplicate")
         {
-            lblPluginStatus.Text = "Failed to load.";
+            lblPluginStatus.Text = plugin.Status == "duplicate"
+                ? $"Duplicate plugin ID '{plugin.Id}'."
+                : "Failed to load.";
             lblPluginStatus.ForeColor = Color.Firebrick;
             lblPluginStatus.Visible = true;
         }
@@ -238,7 +243,7 @@ public partial class MainForm : Form
         flpSettings.SuspendLayout();
         flpSettings.Controls.Clear();
 
-        List<SettingSchema> schema = VoidcordState.LoadPluginSchema(rootDir_, plugin.Stem);
+        List<SettingSchema> schema = VoidcordState.LoadPluginSchema(rootDir_, plugin.Id);
         if (schema.Count == 0)
         {
             Label empty = new()
@@ -253,13 +258,13 @@ public partial class MainForm : Form
             return;
         }
 
-        Dictionary<string, string> values = VoidcordState.LoadPluginSettings(rootDir_, plugin.Stem);
+        Dictionary<string, string> values = VoidcordState.LoadPluginSettings(rootDir_, plugin.Id);
 
-        var conditional = new List<(SettingSchema Definition, Control Control)>();
+        List<(SettingSchema Definition, Control Control)> conditional = new();
         void UpdateVisibility()
         {
             flpSettings.SuspendLayout();
-            foreach (var (def, control) in conditional)
+            foreach ((SettingSchema def, Control control) in conditional)
             {
                 control.Visible = values.GetValueOrDefault(def.VisibleWhenKey!) == def.VisibleWhenValue;
             }
@@ -270,7 +275,7 @@ public partial class MainForm : Form
         {
             values.TryAdd(def.Key, def.DefaultValue);
             int start = flpSettings.Controls.Count;
-            AddSettingControl(plugin.Stem, def, values[def.Key], values, UpdateVisibility);
+            AddSettingControl(plugin.Id, def, values[def.Key], values, UpdateVisibility);
             if (def.VisibleWhenKey != null)
             {
                 for (int i = start; i < flpSettings.Controls.Count; ++i)
@@ -283,7 +288,7 @@ public partial class MainForm : Form
     }
 
     private void AddSettingControl(
-        string stem,
+        string id,
         SettingSchema def,
         string currentVal,
         Dictionary<string, string> values,
@@ -302,7 +307,7 @@ public partial class MainForm : Form
             cb.CheckedChanged += (_, _) =>
             {
                 values[def.Key] = cb.Checked ? "1" : "0";
-                VoidcordState.SavePluginSettings(rootDir_, stem, values);
+                VoidcordState.SavePluginSetting(rootDir_, id, def.Key, values[def.Key]);
             };
             flpSettings.Controls.Add(cb);
 
@@ -330,10 +335,10 @@ public partial class MainForm : Form
 
         if (def.Type is "enum" or "uint32" or "rgba")
         {
-            flpSettings.Controls.Add(CreateValueEditor(def, currentVal, value =>
+            flpSettings.Controls.Add(CreateValueEditor(def, currentVal, (string value) =>
             {
                 values[def.Key] = value;
-                VoidcordState.SavePluginSettings(rootDir_, stem, values);
+                VoidcordState.SavePluginSetting(rootDir_, id, def.Key, values[def.Key]);
             }));
         }
         else if (def.Type == "int")
@@ -354,7 +359,7 @@ public partial class MainForm : Form
             nud.ValueChanged += (_, _) =>
             {
                 values[def.Key] = ((long)nud.Value).ToString();
-                VoidcordState.SavePluginSettings(rootDir_, stem, values);
+                VoidcordState.SavePluginSetting(rootDir_, id, def.Key, values[def.Key]);
             };
             flpSettings.Controls.Add(nud);
         }
@@ -363,7 +368,7 @@ public partial class MainForm : Form
             ComboBox combo = new()
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = Math.Max(220, def.Choices.Max(s => TextRenderer.MeasureText(s, Font).Width) + 40),
+                Width = Math.Max(220, def.Choices.Max((string s) => TextRenderer.MeasureText(s, Font).Width) + 40),
                 Margin = new Padding(0, 0, 0, string.IsNullOrEmpty(def.Description) ? 8 : 2)
             };
             combo.Items.AddRange([.. def.Choices]);
@@ -374,7 +379,7 @@ public partial class MainForm : Form
                 if (combo.SelectedItem is string chosen)
                 {
                     values[def.Key] = chosen;
-                    VoidcordState.SavePluginSettings(rootDir_, stem, values);
+                    VoidcordState.SavePluginSetting(rootDir_, id, def.Key, values[def.Key]);
                     updateVisibility();
                 }
             };
@@ -391,7 +396,7 @@ public partial class MainForm : Form
             tb.Leave += (_, _) =>
             {
                 values[def.Key] = tb.Text;
-                VoidcordState.SavePluginSettings(rootDir_, stem, values);
+                VoidcordState.SavePluginSetting(rootDir_, id, def.Key, values[def.Key]);
             };
             flpSettings.Controls.Add(tb);
         }
